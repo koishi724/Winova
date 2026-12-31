@@ -1,0 +1,605 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1640">
+<title>Winova D 标记 — 冰川</title>
+<style>
+  :root {
+    --paper: #f2f3ed;
+    --plate: #e4e7e0;
+    --ink: #0B1518;
+    --ink2: #586468;
+    --ink3: #889396;
+    --jade: #00b8d9;
+    --line: rgba(11, 21, 24, .14);
+    --line-soft: rgba(11, 21, 24, .075);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+
+  body {
+    width: 1640px;
+    min-height: 1100px;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .board {
+    width: 1640px;
+    min-height: 1100px;
+    padding: 42px 64px 30px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .masthead {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 40px;
+    padding-bottom: 21px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .masthead h1 {
+    margin: 0;
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 31px;
+    font-weight: 600;
+    letter-spacing: -.015em;
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  .masthead h1 .cn {
+    margin-left: 13px;
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    font-size: 18px;
+    font-weight: 500;
+    letter-spacing: .05em;
+    color: var(--ink2);
+  }
+
+  .masthead p {
+    margin: 0;
+    max-width: 550px;
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--ink2);
+    text-align: right;
+  }
+
+  .system {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    flex: 1;
+  }
+
+  .col {
+    padding: 22px 30px 0;
+    border-right: 1px solid var(--line);
+  }
+
+  .col:first-child { padding-left: 0; }
+  .col:last-child { padding-right: 0; border-right: 0; }
+
+  .colhead {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 14px;
+  }
+
+  .colhead h2 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: .03em;
+  }
+
+  .colhead span {
+    font-size: 10px;
+    color: var(--ink3);
+  }
+
+  .primary-plate {
+    height: 268px;
+    display: grid;
+    place-items: center;
+    background: var(--plate);
+    border: 1px solid var(--line-soft);
+  }
+
+  .primary-plate .mark { width: 198px; height: 198px; filter: drop-shadow(0 12px 16px rgba(11, 21, 24, .15)); }
+
+  .spec-label {
+    margin-top: 8px;
+    font-size: 10px;
+    color: var(--ink3);
+  }
+
+  .pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin-top: 12px;
+  }
+
+  .mini-plate {
+    height: 126px;
+    display: grid;
+    place-items: center;
+    border: 1px solid var(--line-soft);
+  }
+
+  .mini-plate.paper { background: var(--plate); }
+  .mini-plate.ink { background: var(--ink); border-color: var(--ink); }
+  .mini-plate .mark { width: 104px; height: 104px; }
+  .mini-plate .cap { margin-top: 5px; font-size: 9px; color: var(--ink3); }
+  .mini-plate.ink .cap { color: rgba(255, 255, 255, .48); }
+
+  .size-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 18px;
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .sz { display: flex; flex-direction: column; align-items: center; gap: 7px; }
+  .sz .mark { display: block; filter: drop-shadow(0 3px 4px rgba(11, 21, 24, .13)); }
+  .sz span {
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 8.5px;
+    letter-spacing: .06em;
+    color: var(--ink3);
+  }
+
+  .apps {
+    display: flex;
+    gap: 14px;
+    align-items: center;
+  }
+
+  .appicon {
+    width: 94px;
+    height: 94px;
+    filter: drop-shadow(0 8px 12px rgba(11, 21, 24, .16));
+  }
+
+  .titlebar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 42px;
+    margin-top: 20px;
+    padding: 0 10px 0 12px;
+    background: var(--paper);
+    border: 1px solid var(--line);
+  }
+
+  .titlebar .tb-mark { width: 17px; height: 17px; flex: none; }
+
+  .titlebar .tb-brand {
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 12.5px;
+    font-weight: 600;
+    letter-spacing: -.01em;
+  }
+
+  .titlebar .tb-sep { color: var(--ink3); font-size: 11px; }
+  .titlebar .tb-page { font-size: 11px; color: var(--ink2); }
+
+  .titlebar .tb-caption {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--ink3);
+    font-size: 10px;
+  }
+
+  .dock {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: max-content;
+    margin-top: 18px;
+    padding: 5px 8px;
+    background: rgba(255, 255, 255, .48);
+    border: 1px solid rgba(11, 21, 24, .13);
+    border-radius: 13px;
+    box-shadow: 0 8px 16px rgba(11, 21, 24, .06);
+  }
+
+  .dock .app {
+    width: 30px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    background: rgba(11, 21, 24, .055);
+    color: var(--ink2);
+  }
+
+  .dock .app svg { width: 15px; height: 15px; opacity: .5; }
+  .dock .logo { width: 34px; height: 34px; }
+
+  .favicons {
+    display: flex;
+    align-items: flex-end;
+    gap: 12px;
+    margin-top: 18px;
+    padding-top: 13px;
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .favicons .fav { filter: drop-shadow(0 3px 4px rgba(11, 21, 24, .14)); }
+  .favicons .cap { align-self: flex-end; font-size: 9px; color: var(--ink3); }
+
+  .lockup-paper {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 15px 0;
+    border-top: 1px solid var(--line-soft);
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .lockup-paper .mark { width: 34px; height: 34px; filter: drop-shadow(0 4px 6px rgba(11, 21, 24, .14)); }
+
+  .lockup-paper .wm {
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 27px;
+    font-weight: 600;
+    letter-spacing: -.015em;
+    line-height: 1;
+  }
+
+  .lockup-paper .cn { margin-left: 3px; font-size: 9px; letter-spacing: .15em; color: var(--ink3); }
+
+  .stacked {
+    margin-top: 14px;
+    padding: 16px 18px;
+    background: var(--ink);
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 9px;
+  }
+
+  .stacked .mark { width: 44px; height: 44px; }
+  .stacked .wm {
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: -.015em;
+    line-height: 1;
+    color: var(--paper);
+  }
+  .stacked .cn { font-size: 8.5px; letter-spacing: .16em; color: rgba(255, 255, 255, .48); }
+
+  .wordmark {
+    margin-top: 14px;
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: -.015em;
+    color: var(--ink);
+  }
+
+  .wordmark span { font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; font-size: 9px; letter-spacing: .16em; color: var(--ink3); margin-left: 5px; }
+
+  .bg-row {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .bg { display: flex; flex-direction: column; gap: 6px; }
+
+  .bg .plate {
+    height: 106px;
+    display: grid;
+    place-items: center;
+  }
+
+  .bg .plate.paper { background: var(--plate); }
+  .bg .plate.ink { background: var(--ink); }
+  .bg .plate.jade { background: var(--jade); }
+  .bg .mark { width: 92px; height: 92px; }
+  .bg .cap { font-size: 9px; color: var(--ink3); }
+
+  .construction {
+    display: flex;
+    align-items: center;
+    gap: 26px;
+    margin-top: 18px;
+    padding: 16px 0 15px;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .construction .build-mark {
+    width: 132px;
+    height: 132px;
+    display: grid;
+    place-items: center;
+    background: var(--plate);
+    border: 1px solid var(--line-soft);
+    flex: none;
+  }
+
+  .construction .build-mark .mark { width: 106px; height: 106px; }
+
+  .construction .build-copy { flex: 1; }
+
+  .construction .build-copy .k {
+    margin-bottom: 6px;
+    font-size: 10px;
+    color: var(--ink3);
+  }
+
+  .construction .build-copy p {
+    margin: 0;
+    max-width: 840px;
+    font-size: 12px;
+    line-height: 1.65;
+    color: var(--ink2);
+  }
+
+  .construction .build-spec {
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 11px;
+    color: var(--ink3);
+    white-space: nowrap;
+  }
+
+  .foot {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 40px;
+    margin-top: 20px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+    font-size: 11.5px;
+    line-height: 1.6;
+    color: var(--ink2);
+  }
+
+  .foot .type {
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 10px;
+    letter-spacing: .02em;
+    color: var(--ink3);
+    white-space: nowrap;
+  }
+
+  .tokens {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+
+  .tok {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 9.5px;
+    letter-spacing: .02em;
+    color: var(--ink3);
+  }
+
+  .tok i {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+    border: 1px solid var(--line-soft);
+  }
+
+  .tok-note {
+    color: var(--ink2);
+    font-size: 10.5px;
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="markPrimary" viewBox="0 0 256 256">
+      <g transform="rotate(-8 128 107)">
+        <path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#0B1518"/>
+      </g>
+      <rect x="44" y="182" width="168" height="28" rx="14" fill="#00B8D9"/>
+    </symbol>
+
+    <symbol id="markReversed" viewBox="0 0 256 256">
+      <g transform="rotate(-8 128 107)">
+        <path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#F2F3ED"/>
+      </g>
+      <rect x="44" y="182" width="168" height="28" rx="14" fill="#00B8D9"/>
+    </symbol>
+
+    <symbol id="markMonoInk" viewBox="0 0 256 256">
+      <g transform="rotate(-8 128 107)">
+        <path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#0B1518"/>
+      </g>
+      <rect x="44" y="182" width="168" height="28" rx="14" fill="#0B1518"/>
+    </symbol>
+
+    <symbol id="markMonoPaper" viewBox="0 0 256 256">
+      <g transform="rotate(-8 128 107)">
+        <path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#F2F3ED"/>
+      </g>
+      <rect x="44" y="182" width="168" height="28" rx="14" fill="#F2F3ED"/>
+    </symbol>
+
+    <symbol id="appLight" viewBox="0 0 256 256">
+      <rect width="256" height="256" rx="58" fill="#F2F3ED"/>
+      <g transform="rotate(-8 128 107)">
+        <path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#0B1518"/>
+      </g>
+      <rect x="44" y="182" width="168" height="28" rx="14" fill="#00B8D9"/>
+    </symbol>
+
+    <symbol id="appDark" viewBox="0 0 256 256">
+      <rect width="256" height="256" rx="58" fill="#0B1518"/>
+      <g transform="rotate(-8 128 107)">
+        <path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#F2F3ED"/>
+      </g>
+      <rect x="44" y="182" width="168" height="28" rx="14" fill="#00B8D9"/>
+    </symbol>
+
+    <symbol id="folder" viewBox="0 0 24 24">
+      <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    </symbol>
+    <symbol id="globe" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
+      <path d="M3.6 12h16.8M12 3.5c2.4 2.3 3.6 5.2 3.6 8.5S14.4 18.2 12 20.5C9.6 18.2 8.4 15.3 8.4 12S9.6 5.8 12 3.5z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    </symbol>
+  </defs>
+</svg>
+
+<div class="board">
+  <header class="masthead">
+    <h1>D 标记<span class="cn">冰川定稿</span></h1>
+    <p>冰川 #00B8D9 只给 Dock；墨 #0B1518、纸 #F2F3ED 压灰。去掉屏框、插脚，标记只剩两个形状，单色、反白、16px 都能用。</p>
+  </header>
+
+  <main class="system">
+    <section class="col">
+      <div class="colhead"><h2>标记</h2><span>两个形状，靠缝分开</span></div>
+
+      <div class="primary-plate">
+        <svg class="mark" viewBox="0 0 256 256" aria-label="主标记"><use href="#markPrimary"/></svg>
+      </div>
+      <div class="spec-label">主标记 / 墨 + 冰川</div>
+
+      <div class="pair">
+        <div class="mini-plate ink">
+          <div style="display:flex;flex-direction:column;align-items:center;">
+            <svg class="mark" viewBox="0 0 256 256"><use href="#markReversed"/></svg>
+            <span class="cap">反白</span>
+          </div>
+        </div>
+        <div class="mini-plate paper">
+          <div style="display:flex;flex-direction:column;align-items:center;">
+            <svg class="mark" viewBox="0 0 256 256"><use href="#markMonoInk"/></svg>
+            <span class="cap">单色</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="size-row">
+        <div class="sz"><svg class="mark" width="48" height="48" viewBox="0 0 256 256"><use href="#markPrimary"/></svg><span>48</span></div>
+        <div class="sz"><svg class="mark" width="32" height="32" viewBox="0 0 256 256"><use href="#markPrimary"/></svg><span>32</span></div>
+        <div class="sz"><svg class="mark" width="24" height="24" viewBox="0 0 256 256"><use href="#markPrimary"/></svg><span>24</span></div>
+        <div class="sz"><svg class="mark" width="16" height="16" viewBox="0 0 256 256"><use href="#markPrimary"/></svg><span>16</span></div>
+      </div>
+    </section>
+
+    <section class="col">
+      <div class="colhead"><h2>应用</h2><span>图标只是标记的一个容器</span></div>
+
+      <div class="apps">
+        <svg class="appicon" viewBox="0 0 256 256" aria-label="浅底应用图标"><use href="#appLight"/></svg>
+        <svg class="appicon" viewBox="0 0 256 256" aria-label="深底应用图标"><use href="#appDark"/></svg>
+      </div>
+      <div class="spec-label">应用图标 / 浅底 · 深底</div>
+
+      <div class="titlebar">
+        <svg class="tb-mark" viewBox="0 0 256 256"><use href="#markPrimary"/></svg>
+        <span class="tb-brand">Winova</span>
+        <span class="tb-sep">/</span>
+        <span class="tb-page">设置</span>
+        <span class="tb-caption"><span>—</span><span>□</span><span>×</span></span>
+      </div>
+      <div class="spec-label">标题栏 / 17px</div>
+
+      <div class="dock">
+        <span class="app"><svg><use href="#folder"/></svg></span>
+        <svg class="logo" viewBox="0 0 256 256"><use href="#appDark"/></svg>
+        <span class="app"><svg><use href="#globe"/></svg></span>
+      </div>
+      <div class="spec-label">在 Dock 中</div>
+
+      <div class="favicons">
+        <svg class="fav" width="32" height="32" viewBox="0 0 256 256"><use href="#appDark"/></svg>
+        <svg class="fav" width="16" height="16" viewBox="0 0 256 256"><use href="#appDark"/></svg>
+        <span class="cap">32 / 16 图标</span>
+      </div>
+    </section>
+
+    <section class="col">
+      <div class="colhead"><h2>字标</h2><span>横排、叠排、单独字标</span></div>
+
+      <div class="lockup-paper">
+        <svg class="mark" viewBox="0 0 256 256"><use href="#markPrimary"/></svg>
+        <span class="wm">Winova</span>
+        <span class="cn">新窗</span>
+      </div>
+      <div class="spec-label">横排 / 纸底</div>
+
+      <div class="stacked">
+        <svg class="mark" viewBox="0 0 256 256"><use href="#markReversed"/></svg>
+        <span class="wm">Winova</span>
+        <span class="cn">新窗</span>
+      </div>
+      <div class="spec-label">叠排 / 深底</div>
+
+      <div class="wordmark">Winova<span>新窗</span></div>
+      <div class="spec-label">只有字标时</div>
+
+      <div class="bg-row">
+        <div class="bg">
+          <div class="plate paper"><svg class="mark" viewBox="0 0 256 256"><use href="#markPrimary"/></svg></div>
+          <span class="cap">纸底</span>
+        </div>
+        <div class="bg">
+          <div class="plate ink"><svg class="mark" viewBox="0 0 256 256"><use href="#markReversed"/></svg></div>
+          <span class="cap">深底</span>
+        </div>
+        <div class="bg">
+          <div class="plate jade"><svg class="mark" viewBox="0 0 256 256"><use href="#markMonoPaper"/></svg></div>
+          <span class="cap">冰川底 / 单色</span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <section class="construction">
+    <div class="build-mark">
+      <svg class="mark" viewBox="0 0 256 256" aria-label="标记结构"><use href="#markPrimary"/></svg>
+    </div>
+    <div class="build-copy">
+      <div class="k">结构</div>
+      <p>面板 104，Dock 168；中间留缝 17–32；整体斜 8°，右上缺口 20。缝不靠颜色，缩到 16px 也不会粘在一起。</p>
+    </div>
+    <div class="build-spec">16px 起 / 四周留 1/4 面板宽</div>
+  </section>
+
+  <footer class="foot">
+    <span class="tokens">
+      <span class="tok"><i style="background:#0B1518"></i>#0B1518</span>
+      <span class="tok"><i style="background:#F2F3ED"></i>#F2F3ED</span>
+      <span class="tok"><i style="background:#00B8D9"></i>#00B8D9</span>
+      <span class="tok"><i style="background:#8AE7F3"></i>#8AE7F3</span>
+      <span class="tok-note">冰川定稿 / 饱和色只给 Dock</span>
+    </span>
+    <span class="type">Bahnschrift SemiBold</span>
+  </footer>
+</div>
+</body>
+</html>

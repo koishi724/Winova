@@ -1,0 +1,52 @@
+{
+  "version": "0.2.3",
+  "abs_file_path_buf": "G:\\CodeProject\\AdvancedUI\\config\\meta_data.json",
+  "abs_file_path_for_settings_json": "G:\\CodeProject\\AdvancedUI\\config\\settings.json",
+  "abs_folder_path_buf_for_templates": "G:\\CodeProject\\AdvancedUI\\config\\templates",
+  "template_paths": [],
+  "all_volumes_with_information": [
+    {
+      "volume_name": "资料",
+      "mount_point": "D:\\",
+      "file_system": "NTFS",
+      "size": 1000202752000,
+      "available_space": 24848588800,
+      "is_removable": false,
+      "total_written_bytes": 2221747200,
+      "total_read_bytes": 5891503104
+    },
+    {
+      "volume_name": "系统",
+      "mount_point": "C:\\",
+      "file_system": "NTFS",
+      "size": 239607554048,
+      "available_space": 4332994560,
+      "is_removable": false,
+      "total_written_bytes": 34851472384,
+      "total_read_bytes": 39677284352
+    },
+    {
+      "volume_name": "软件",
+      "mount_point": "G:\\",
+      "file_system": "NTFS",
+      "size": 1024191361024,
+      "available_space": 9133199360,
+      "is_removable": false,
+      "total_written_bytes": 29478040576,
+      "total_read_bytes": 16829024256
+    },
+    {
+      "volume_name": "EFI",
+      "mount_point": "E:\\",
+      "file_system": "FAT32",
+      "size": 313942016,
+      "available_space": 276094976,
+      "is_removable": false,
+      "total_written_bytes": 738304,
+      "total_read_bytes": 135168
+    }
+  ],
+  "current_running_os": "windows",
+  "current_cpu_architecture": "x86_64",
+  "user_home_dir": "C:\\Users\\Administrator"
+}

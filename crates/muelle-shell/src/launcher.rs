@@ -1,0 +1,706 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+
+use thiserror::Error;
+use windows::{
+    Win32::{
+        Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT, WPARAM},
+        Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+        System::Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
+        UI::{
+            Input::KeyboardAndMouse::{
+                INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+                SendInput, VIRTUAL_KEY, VK_A, VK_B, VK_D, VK_ESCAPE, VK_LWIN,
+                VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_N, VK_RETURN,
+                VK_S, VK_SPACE, VK_TAB, VK_W,
+            },
+            Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
+            WindowsAndMessaging::{
+                ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GWL_EXSTYLE, GetForegroundWindow,
+                GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
+                IsWindowVisible, PostMessageW, SMTO_ABORTIFHUNG, SW_MINIMIZE, SW_RESTORE,
+                SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+                SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos,
+                ShowWindowAsync, SwitchToThisWindow, WM_CLOSE, WM_NULL, WS_EX_TOPMOST,
+            },
+        },
+    },
+    core::{HSTRING, PCWSTR, w},
+};
+
+#[derive(Debug, Error)]
+#[error("no se pudo abrir `{id}` (código {code} del shell)")]
+pub struct LaunchError {
+    id: String,
+    code: isize,
+}
+
+/// The dock never takes the focus, so Windows may refuse the foreground to the
+/// app it starts and open it behind other windows. The click that asked for it
+/// was the dock's, which lets the dock hand that right on.
+fn allow_foreground() {
+    // SAFETY: No pointers; failure only means Windows keeps its default.
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+}
+
+pub fn open(id: &str) -> Result<(), LaunchError> {
+    // A real file on disk must go through Winova's own association resolver so
+    // Windows' broken `OpenWith.exe` host is never launched behind our back.
+    let path = Path::new(id);
+    if path.is_file() {
+        allow_foreground();
+        return crate::open::open(path).map(|_| ()).map_err(|error| {
+            eprintln!("winova: 打开文件失败 `{id}`: {error:#}");
+            LaunchError { id: id.to_owned(), code: -1 }
+        });
+    }
+    let result = shell_execute(w!("open"), id, None);
+    if result.is_err()
+        && id.starts_with("ms-settings:")
+        && let Some(fallback) = crate::search::setting_fallback(id)
+    {
+        if crate::verbs::open_uri(fallback).is_ok() {
+            return Ok(());
+        }
+    }
+    result
+}
+
+/// Opens `id` as administrator, with the UAC prompt, as the taskbar's
+/// "Run as administrator" and Ctrl+Shift+click do.
+pub fn open_as_admin(id: &str) -> Result<(), LaunchError> {
+    shell_execute(w!("runas"), id, None)
+}
+
+/// The directory a launch must run in, which is the program's own.
+///
+/// This is what Explorer does and what the shell's API does *not*: without
+/// `lpDirectory`, `ShellExecuteEx` hands the child the **caller's** current
+/// directory. Here the caller is the dock's worker process, so a program that
+/// reads anything relative to its working directory looked in whatever folder
+/// the shell happened to be started from — OBS answered with its "Failed to
+/// find locale/en-US.ini" box, launchers and games that keep their data beside
+/// the executable started and died before drawing a window, and the click
+/// looked like it did nothing at all. Measured 2026-12-11: `obs64.exe` started
+/// from the repository directory reproduces that box, and starts cleanly when
+/// the same call carries the executable's folder.
+///
+/// Only a plain executable gets this. A `.lnk`/`.url` carries its own working
+/// directory inside it (the shell applies it), and a parsing name such as
+/// `shell:AppsFolder\…` is not a file at all.
+fn executable_folder(id: &str) -> Option<PathBuf> {
+    let path = Path::new(id);
+    let extension = path.extension()?.to_str()?;
+    if !extension.eq_ignore_ascii_case("exe") || !path.is_file() {
+        return None;
+    }
+    path.parent().map(Path::to_path_buf)
+}
+
+fn shell_execute(verb: PCWSTR, id: &str, arguments: Option<&str>) -> Result<(), LaunchError> {
+    allow_foreground();
+    let file = HSTRING::from(id);
+    let arguments = arguments.map(HSTRING::from);
+    let folder = executable_folder(id).map(|folder| HSTRING::from(folder.as_os_str()));
+    let mut request = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        // A disposable caller must finish activation (including DDE) before
+        // its thread exits. `SEE_MASK_FLAG_NO_UI` prevents ShellExecuteExW from
+        // popping a modal `#32770` error dialog inside Winova's UI process.
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: verb,
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: arguments
+            .as_ref()
+            .map_or(PCWSTR::null(), |value| PCWSTR(value.as_ptr())),
+        lpDirectory: folder
+            .as_ref()
+            .map_or(PCWSTR::null(), |folder| PCWSTR(folder.as_ptr())),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: The strings live for the duration of the call.
+    unsafe { ShellExecuteExW(&mut request) }.map_err(|error| LaunchError {
+        id: id.to_owned(),
+        code: error.code().0 as isize,
+    })
+}
+
+/// Opens `files` with the executable `app`.
+pub fn open_with(app: &str, files: &[String]) -> Result<(), LaunchError> {
+    let arguments: Vec<String> = files.iter().map(|file| format!("\"{file}\"")).collect();
+    shell_execute(w!("open"), app, Some(&arguments.join(" ")))
+}
+
+/// `true` if the window in front belongs to a program running as
+/// administrator (Task Manager, an admin terminal, an installer), or to one
+/// the dock cannot even inspect, which is never less privileged.
+fn foreground_is_elevated() -> bool {
+    // SAFETY: Read-only queries on the foreground window.
+    let pid = unsafe {
+        let window = GetForegroundWindow();
+        if window.is_invalid() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        pid
+    };
+    process_is_elevated(pid)
+}
+
+/// See [`foreground_is_elevated`].
+#[must_use]
+pub fn process_is_elevated(pid: u32) -> bool {
+    // SAFETY: Read-only queries; both handles are closed before returning.
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return true;
+        };
+        let mut token = HANDLE::default();
+        let opened = OpenProcessToken(process, TOKEN_QUERY, &mut token).is_ok();
+        let _ = CloseHandle(process);
+        if !opened {
+            return true;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut size = 0u32;
+        let read = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&raw mut elevation).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        !read || elevation.TokenIsElevated != 0
+    }
+}
+
+/// Presses the given keys together and releases them.
+///
+/// Windows drops simulated input aimed at a program running as administrator
+/// (UIPI), so with one in front the Windows key did nothing. In that case the
+/// dock first takes the focus itself, which it may because the user just
+/// clicked it, and the keys then go to an ordinary process.
+fn tap(keys: &[VIRTUAL_KEY]) {
+    if foreground_is_elevated() {
+        // SAFETY: Looks up the dock's own window and focuses it.
+        unsafe {
+            if let Ok(dock) = FindWindowW(crate::dock_link::DOCK_WINDOW_CLASS, None) {
+                bring_to_front(dock);
+            }
+        }
+    }
+    let key = |vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let inputs: Vec<INPUT> = keys
+        .iter()
+        .map(|&vk| key(vk, KEYBD_EVENT_FLAGS(0)))
+        .chain(keys.iter().rev().map(|&vk| key(vk, KEYEVENTF_KEYUP)))
+        .collect();
+    // SAFETY: The array lives for the duration of the call.
+    unsafe {
+        SendInput(&inputs, size_of::<INPUT>() as i32);
+    }
+}
+
+/// Opens the Windows Start menu, exactly as the Windows key does.
+pub fn open_start_menu() {
+    tap(&[VK_LWIN]);
+}
+
+/// The media keys, for a player that keeps its own transport instead of
+/// registering a system media session.
+///
+/// Such a player still listens to the keys Windows sends every keyboard's
+/// media buttons — that is the only channel it has. Pressing one is the same
+/// thing a keyboard would do, and unlike the shortcuts above it is the
+/// player's own feature, not a way of driving another program's UI.
+pub fn media_previous() {
+    press(VK_MEDIA_PREV_TRACK);
+}
+
+/// See [`media_previous`].
+pub fn media_play_pause() {
+    press(VK_MEDIA_PLAY_PAUSE);
+}
+
+/// See [`media_previous`].
+pub fn media_next() {
+    press(VK_MEDIA_NEXT_TRACK);
+}
+
+/// One key down and up, with nothing else attached.
+fn press(key: VIRTUAL_KEY) {
+    let event = |flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    let inputs = [event(KEYBD_EVENT_FLAGS(0)), event(KEYEVENTF_KEYUP)];
+    // SAFETY: The array lives for the duration of the call.
+    unsafe {
+        SendInput(&inputs, size_of::<INPUT>() as i32);
+    }
+}
+
+/// Opens the Windows 11 quick settings panel (network, volume, battery): Win+A.
+pub fn open_quick_settings() {
+    tap(&[VK_LWIN, VK_A]);
+}
+
+/// Opens the notification center and calendar: Win+N on Windows 11. Windows
+/// 10 keeps notifications in the Action Center, which is Win+A there.
+pub fn open_notifications() {
+    if crate::system::is_windows_11() {
+        tap(&[VK_LWIN, VK_N]);
+    } else {
+        tap(&[VK_LWIN, VK_A]);
+    }
+}
+
+/// Windows Search, as the taskbar's search button: Win+S.
+pub fn open_search() {
+    tap(&[VK_LWIN, VK_S]);
+}
+
+/// Task View (open windows and virtual desktops): Win+Tab.
+pub fn open_task_view() {
+    tap(&[VK_LWIN, VK_TAB]);
+}
+
+/// The Widgets board: Win+W.
+pub fn open_widgets() {
+    tap(&[VK_LWIN, VK_W]);
+}
+
+/// Shows the desktop, or brings the windows back: what the taskbar's corner
+/// button does (Win+D).
+pub fn show_desktop() {
+    tap(&[VK_LWIN, VK_D]);
+}
+
+/// The input language switcher, as clicking the taskbar's language
+/// indicator (Win+Space).
+pub fn open_input_switcher() {
+    tap(&[VK_LWIN, VK_SPACE]);
+}
+
+/// How long the taskbar takes to put the focus on its notification area.
+const HIDDEN_ICONS_DELAY: Duration = Duration::from_millis(250);
+/// How long the flyout is kept under the arrow while Windows finishes
+/// opening it (it may place it again during its animation).
+const HIDDEN_ICONS_HOLD: Duration = Duration::from_millis(1200);
+/// Space between the menu bar and the flyout, in physical pixels.
+const HIDDEN_ICONS_GAP: i32 = 6;
+/// The hidden-icons flyout: Windows 11, then Windows 10.
+const OVERFLOW_CLASSES: [PCWSTR; 2] = [
+    w!("TopLevelWindowForOverflowXamlIsland"),
+    w!("NotifyIconOverflowWindow"),
+];
+
+/// The notification area's hidden icons, the taskbar's "^" button: Win+B
+/// moves the focus to that button and Enter opens it. The taskbar itself
+/// stays invisible while Winova runs; only its flyout shows. Windows offers
+/// no other way: the button is not exposed while the taskbar is hidden.
+///
+/// Windows opens the flyout at the bottom of the screen, above where the
+/// taskbar would be, so it is then moved under the arrow that opened it:
+/// `anchor` is the arrow's centre and the bottom of the menu bar.
+///
+/// A second click closes it, as with the taskbar's own button. Win+B with the
+/// flyout open would instead move the focus, and the pointer, to its first
+/// icon.
+pub fn toggle_hidden_icons(anchor: (i32, i32)) {
+    let was_open = OVERFLOW_OPEN_AT_PRESS.swap(false, Ordering::Relaxed);
+    if let Some(flyout) = open_overflow() {
+        // SAFETY: Focuses the flyout so that Escape reaches it and not the
+        // app the user was working in.
+        unsafe {
+            if GetForegroundWindow() != flyout {
+                bring_to_front(flyout);
+            }
+            if GetForegroundWindow() == flyout {
+                tap(&[VK_ESCAPE]);
+            }
+        }
+        return;
+    }
+    if was_open {
+        // The press itself already dismissed it.
+        return;
+    }
+    tap(&[VK_LWIN, VK_B]);
+    // The rest waits on its own short-lived thread so the dock never sleeps.
+    std::thread::spawn(move || {
+        std::thread::sleep(HIDDEN_ICONS_DELAY);
+        tap(&[VK_RETURN]);
+        let until = Instant::now() + HIDDEN_ICONS_HOLD;
+        while Instant::now() < until {
+            if let Some(flyout) = open_overflow() {
+                keep_under(flyout, anchor);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+}
+
+/// Whether the hidden-icons flyout was open when the mouse button went down
+/// on the menu bar: if that press dismissed it, the click must not reopen it.
+static OVERFLOW_OPEN_AT_PRESS: AtomicBool = AtomicBool::new(false);
+
+/// Call on mouse-button down over the menu bar, before its click.
+pub fn note_menu_bar_press() {
+    OVERFLOW_OPEN_AT_PRESS.store(open_overflow().is_some(), Ordering::Relaxed);
+}
+
+/// The hidden-icons flyout, if it is open.
+fn open_overflow() -> Option<HWND> {
+    OVERFLOW_CLASSES.iter().find_map(|&class| {
+        // SAFETY: Read-only window lookups.
+        unsafe {
+            FindWindowW(class, None)
+                .ok()
+                .filter(|&window| IsWindowVisible(window).as_bool())
+        }
+    })
+}
+
+/// Moves `flyout` (keeping its size) so it hangs centred under `anchor`,
+/// inside the primary monitor. Does nothing once it is there.
+fn keep_under(flyout: HWND, (center, top): (i32, i32)) {
+    let Some(monitor) = crate::system::primary_monitor() else {
+        return;
+    };
+    let mut rect = RECT::default();
+    // SAFETY: `rect` is a valid out parameter.
+    if unsafe { GetWindowRect(flyout, &mut rect) }.is_err() {
+        return;
+    }
+    let width = rect.right - rect.left;
+    let screen = monitor.screen;
+    let left = (center - width / 2).clamp(
+        screen.left + HIDDEN_ICONS_GAP,
+        (screen.right - HIDDEN_ICONS_GAP - width).max(screen.left),
+    );
+    let top = top + HIDDEN_ICONS_GAP;
+    if (rect.left, rect.top) == (left, top) {
+        return;
+    }
+    // SAFETY: Moves a window of the same user session; its size and
+    // z-order stay as Windows set them.
+    unsafe {
+        let _ = SetWindowPos(
+            flyout,
+            None,
+            left,
+            top,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        );
+    }
+}
+
+pub fn reveal(path: &str) -> Result<(), LaunchError> {
+    shell_execute(
+        w!("open"),
+        "explorer.exe",
+        Some(&format!("/select,\"{path}\"")),
+    )
+}
+
+/// Asks the windows to close, as the close button does; each app can prompt
+/// the user to save changes.
+pub fn close(windows: &[isize]) {
+    for &hwnd in windows {
+        // SAFETY: Only a message is sent; if the window no longer exists, the call has no effect.
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Brings an app's windows to the foreground. `windows` is ordered from front
+/// to back; the first window receives focus.
+///
+/// If all windows are minimized, restores only the first one, as macOS does.
+pub fn activate(windows: &[isize]) {
+    let handles = || windows.iter().map(|&raw| HWND(raw as *mut _));
+    // SAFETY: Requests targeting another process are queued, so its hung UI
+    // cannot block the dock. Calls on a closed window fail without effect.
+    unsafe {
+        let Some(front) = handles()
+            .find(|&hwnd| IsWindow(Some(hwnd)).as_bool() && !IsIconic(hwnd).as_bool())
+            .or_else(|| handles().find(|&hwnd| IsWindow(Some(hwnd)).as_bool()))
+        else {
+            return;
+        };
+        // A minimized window is restored *before* it is made foreground. The
+        // other order gives it the focus while it still reports no client
+        // area, and an app that reacts to being activated by sizing itself to
+        // the display — a game coming out of full screen — then ends up with a
+        // window that is not the size it believes it is.
+        let iconic = IsIconic(front).as_bool();
+        if iconic && !ShowWindowAsync(front, SW_RESTORE).as_bool() {
+            // As in native Alt+Tab, this also restores elevated applications.
+            SwitchToThisWindow(front, true);
+        }
+        if iconic {
+            // The restore is asynchronous. `WM_NULL` is the sync point, and
+            // the loop is bounded so a hung app cannot stall the dock.
+            for _ in 0..20 {
+                let _ = SendMessageTimeoutW(
+                    front,
+                    WM_NULL,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    20,
+                    None,
+                );
+                if !IsIconic(front).as_bool() {
+                    break;
+                }
+            }
+        }
+        if !bring_to_front(front) {
+            return;
+        }
+        // Foreground activation is asynchronous across input queues. Wait
+        // briefly for it to settle; never stack background peers on refusal.
+        if SendMessageTimeoutW(
+            front,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            100,
+            None,
+        )
+        .0 == 0
+        {
+            return;
+        }
+        stack_group_behind(front, windows, || GetForegroundWindow());
+    }
+}
+
+/// Requests focus once. A later user action, such as Alt+Tab, must win over
+/// this request; synthetic mouse input must not force it back.
+unsafe fn bring_to_front(hwnd: HWND) -> bool {
+    // SAFETY: Calls on another window; they fail without effect if it is gone.
+    unsafe { SetForegroundWindow(hwnd).as_bool() }
+}
+
+/// Stack peers beneath the confirmed foreground window, never above it.
+/// This also keeps all peers behind the next app when native Alt+Tab wins.
+fn stack_group_behind(front: HWND, windows: &[isize], foreground: impl Fn() -> HWND) {
+    // SAFETY: Read-only checks and queued positioning of live top-level windows.
+    unsafe {
+        if foreground() != front || GetWindowLongW(front, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0
+        {
+            return;
+        }
+        let mut previous = front;
+        for &raw in windows {
+            let hwnd = HWND(raw as *mut _);
+            if foreground() != front {
+                break;
+            }
+            if hwnd == front
+                || !IsWindow(Some(hwnd)).as_bool()
+                || !IsWindowVisible(hwnd).as_bool()
+                || IsIconic(hwnd).as_bool()
+                || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0
+            {
+                continue;
+            }
+            if SetWindowPos(
+                hwnd,
+                Some(previous),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
+            )
+            .is_ok()
+            {
+                previous = hwnd;
+            }
+        }
+    }
+}
+
+/// Minimizes an app's windows, as clicking the active app's taskbar button
+/// does. Asynchronous, so an app that is not responding cannot block the dock.
+pub fn minimize(windows: &[isize]) {
+    for &raw in windows {
+        let hwnd = HWND(raw as *mut _);
+        // SAFETY: Calls on another window; they fail without effect if it is gone.
+        unsafe {
+            if IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+                let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::{
+        Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, EnumWindows, HWND_TOP, HWND_TOPMOST, SW_SHOWNOACTIVATE,
+            ShowWindow, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
+        },
+        core::BOOL,
+    };
+
+    struct Desktop {
+        windows: Vec<HWND>,
+    }
+
+    impl Desktop {
+        fn new() -> windows::core::Result<Self> {
+            let mut desktop = Self {
+                windows: Vec::new(),
+            };
+            // Only test-owned windows are moved or activated. The third covers
+            // both side-by-side peers, like a maximized browser.
+            for (index, (x, width)) in [(40, 240), (280, 240), (40, 480)].into_iter().enumerate() {
+                let hwnd = unsafe {
+                    CreateWindowExW(
+                        WS_EX_TOOLWINDOW,
+                        w!("STATIC"),
+                        &HSTRING::from(format!("Winova stacking test {index}")),
+                        WS_OVERLAPPEDWINDOW,
+                        x,
+                        40,
+                        width,
+                        240,
+                        None,
+                        None,
+                        None,
+                        None,
+                    )?
+                };
+                desktop.windows.push(hwnd);
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                }
+            }
+            Ok(desktop)
+        }
+
+        fn order(&self) -> windows::core::Result<Vec<isize>> {
+            unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
+                // SAFETY: The vector outlives the synchronous enumeration.
+                unsafe {
+                    (*(data.0 as *mut Vec<isize>)).push(hwnd.0 as isize);
+                }
+                true.into()
+            }
+            let mut order: Vec<isize> = Vec::new();
+            unsafe {
+                EnumWindows(Some(collect), LPARAM(&raw mut order as isize))?;
+            }
+            order.retain(|raw| self.windows.iter().any(|hwnd| hwnd.0 as isize == *raw));
+            Ok(order)
+        }
+    }
+
+    impl Drop for Desktop {
+        fn drop(&mut self) {
+            unsafe {
+                for &hwnd in &self.windows {
+                    let _ = DestroyWindow(hwnd);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop; positions only test-owned windows"]
+    fn native_group_should_not_restack_after_foreground_changes() -> windows::core::Result<()> {
+        let desktop = Desktop::new()?;
+        let [left, right, cover] = desktop.windows[..] else {
+            unreachable!("three test windows");
+        };
+        let group = [right.0 as isize, left.0 as isize];
+        // Inject the foreground identity to exercise the real native stacking
+        // without fighting the foreground lock or interrupting the user's app.
+        unsafe {
+            SetWindowPos(
+                right,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )?;
+        }
+        stack_group_behind(right, &group, || right);
+        assert_eq!(
+            desktop.order()?,
+            [right.0 as isize, left.0 as isize, cover.0 as isize]
+        );
+        // The next app's position must cover both side-by-side peers.
+        unsafe {
+            SetWindowPos(
+                cover,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )?;
+        }
+        let order = desktop.order()?;
+        assert_eq!(order[0], cover.0 as isize);
+        // A stale activation must not restack the old group over the browser.
+        stack_group_behind(right, &group, || cover);
+        assert_eq!(desktop.order()?, order);
+        // An app's explicit always-on-top choice must not spread to peers.
+        unsafe {
+            SetWindowPos(
+                left,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )?;
+        }
+        stack_group_behind(left, &[left.0 as isize, right.0 as isize], || left);
+        assert_eq!(
+            unsafe { GetWindowLongW(right, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0,
+            0
+        );
+        Ok(())
+    }
+}

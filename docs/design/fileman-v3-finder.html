@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Fileman v3 — 按 Finder 的理念重排</title>
+<style>
+  :root{--page:#F2F3F5;--txt:#15181D;--txt2:#5F6773;--txt3:#8A929C}
+  *{box-sizing:border-box}
+  body{margin:0;padding:44px 48px 100px;background:var(--page);color:var(--txt);
+    font-family:"Segoe UI Variable Text","Microsoft YaHei UI","PingFang SC",sans-serif;
+    -webkit-font-smoothing:antialiased}
+  h1{font-size:19px;font-weight:600;margin:0 0 8px;letter-spacing:-.01em}
+  h2{font-size:14px;font-weight:600;margin:0 0 12px}
+  .lede{font-size:13px;color:var(--txt2);margin:0 0 30px;line-height:1.75;max-width:820px}
+  .lede b{color:var(--txt)}
+  .row{display:flex;gap:40px;align-items:flex-start;flex-wrap:wrap;margin-bottom:50px}
+  .cell{display:flex;flex-direction:column;gap:10px}
+  .cap{font-size:12px;color:var(--txt3)}
+  .cap b{color:var(--txt2);font-weight:600}
+
+  /* memo table */
+  .memo{max-width:940px;border-collapse:collapse;font-size:12.5px;margin-bottom:56px}
+  .memo td{padding:9px 16px 9px 0;border-bottom:1px solid #E3E6EB;vertical-align:top;color:var(--txt2);line-height:1.6}
+  .memo td:first-child{color:var(--txt);font-weight:600;width:158px}
+  .memo td:last-child{width:64px;text-align:right;color:#8A929C}
+  .yes{color:#2C7A4B;font-weight:600}
+  .no{color:#A6403A;font-weight:600}
+  .later{color:#8A6A28;font-weight:600}
+
+  /* ---------- window ---------- */
+  .win{position:relative;width:900px;border-radius:13px;overflow:hidden;background:#FFF;
+    border:1px solid #E2E6EC;box-shadow:0 26px 64px rgba(19,26,38,.16);font-size:13px;color:#15181D}
+  .win.dk{background:#0F1116;border-color:#22262E;color:#EDEFF2;box-shadow:0 26px 64px rgba(0,0,0,.5)}
+  .w-title{height:40px;display:flex;align-items:center;gap:6px;padding:0 8px 0 12px;background:#FAFBFC;border-bottom:1px solid #EDF0F4}
+  .win.dk .w-title{background:#14161B;border-bottom-color:#22262E}
+  .tab{display:flex;align-items:center;gap:7px;height:30px;padding:0 9px;border-radius:8px;color:#4B5460;font-size:12.5px;max-width:190px}
+  .win.dk .tab{color:#98A0AA}
+  .tab.on{background:#EBF0F7;color:#15181D}
+  .win.dk .tab.on{background:#232833;color:#EDEFF2}
+  .tab .dot{width:5px;height:5px;border-radius:50%;background:#9AA3AE;flex:0 0 auto}
+  .tab.on .dot{background:#2F6FB3}
+  .tab .x{width:12px;height:12px;margin-left:2px;color:#9AA3AE;flex:0 0 auto}
+  .tab .x svg{width:12px;height:12px;display:block}
+  .tadd{width:26px;height:26px;border-radius:7px;display:flex;align-items:center;justify-content:center;color:#6B737D;flex:0 0 auto}
+  .win.dk .tadd{color:#98A0AA}
+  .tadd:hover{background:#EDF1F6}
+  .win.dk .tadd:hover{background:#232833}
+  .wspacer{flex:1 1 auto}
+  .wctl{display:flex;gap:2px}
+  .wbtn{width:30px;height:28px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:#5F6773}
+  .win.dk .wbtn{color:#98A0AA}
+  .wbtn:hover{background:#EDF1F6}
+  .win.dk .wbtn:hover{background:#232833}
+
+  .w-tools{height:44px;display:flex;align-items:center;gap:8px;padding:0 12px;background:#FFF;border-bottom:1px solid #EDF0F4}
+  .win.dk .w-tools{background:#0F1116;border-bottom-color:#1D2128}
+  .tbtn{width:28px;height:28px;border-radius:7px;display:flex;align-items:center;justify-content:center;color:#5F6773}
+  .win.dk .tbtn{color:#98A0AA}
+  .tbtn:hover{background:#EFF2F6}
+  .win.dk .tbtn:hover{background:#1F242C}
+  .tbtn.dis{color:#C2C8D0}
+  .title-lbl{font-size:13px;font-weight:600;margin-left:4px}
+  .seg{display:flex;gap:2px;padding:2px;border-radius:8px;background:#F1F3F7}
+  .win.dk .seg{background:#1D2128}
+  .seg i{width:28px;height:24px;border-radius:6px;display:flex;align-items:center;justify-content:center;color:#6B737D;font-style:normal}
+  .seg i.on{background:#FFF;color:#15181D;box-shadow:0 1px 2px rgba(19,26,38,.14)}
+  .win.dk .seg i.on{background:#2C323D;color:#EDEFF2;box-shadow:none}
+  .search{display:flex;align-items:center;gap:6px;height:26px;padding:0 8px;border-radius:7px;background:#F4F6F9;color:#8A929C;font-size:12px;width:150px}
+  .win.dk .search{background:#1B1F26;color:#6B737D}
+
+  .w-body{display:flex;height:414px}
+  .w-side{width:186px;background:#F7F8FA;border-right:1px solid #EDF0F4;padding:10px 9px;flex:0 0 auto}
+  .win.dk .w-side{background:#0B0C0E;border-right-color:#1D2128}
+  .sgroup{font-size:10.5px;color:#9AA3AE;padding:8px 8px 4px;letter-spacing:.02em}
+  .srow{display:flex;align-items:center;gap:9px;height:28px;padding:0 8px;border-radius:6px;color:#49515C;font-size:12.5px}
+  .win.dk .srow{color:#98A0AA}
+  .srow.on{background:#E9EFF8;color:#15181D;font-weight:500}
+  .win.dk .srow.on{background:#20242C;color:#EDEFF2}
+  .srow .ic{width:15px;height:15px;color:#7C8590;flex:0 0 auto}
+  .srow .ic svg{width:15px;height:15px;display:block}
+  .w-main{flex:1 1 auto;position:relative;overflow:hidden}
+
+  .lhead,.lrow{display:flex;align-items:center;gap:9px;padding:0 14px}
+  .lhead{height:28px;font-size:11px;color:#8A929C;border-bottom:1px solid #EDF0F4}
+  .win.dk .lhead{border-bottom-color:#1D2128;color:#6B737D}
+  .lrow{height:29px;font-size:12.5px}
+  .lrow.on{background:#EFF4FA}
+  .win.dk .lrow.on{background:#1B2028}
+  .lrow .ic{width:16px;height:16px;color:#7C8590;flex:0 0 auto}
+  .lrow .ic svg{width:16px;height:16px;display:block}
+
+  /* column view */
+  .cols{display:flex;height:100%}
+  .col{width:208px;flex:0 0 auto;border-right:1px solid #EDF0F4;padding:6px 0;overflow:hidden}
+  .win.dk .col{border-right-color:#1D2128}
+  .col.pick{background:#F7F9FC}
+  .win.dk .col.pick{background:#14171C}
+  .crow{display:flex;align-items:center;gap:8px;height:26px;padding:0 10px;font-size:12.5px;color:#2A313B}
+  .win.dk .crow{color:#C6CCD4}
+  .crow.on{background:#2F6FB3;color:#fff;border-radius:5px;margin:0 6px;padding:0 4px}
+  /* 父级列只做路径留痕，不能跟当前选中抢同一个蓝 */
+  .crow.trail{background:#E9EFF8;border-radius:5px;margin:0 6px;padding:0 4px;color:#3A414C}
+  .win.dk .crow.trail{background:#1E242D;color:#C6CCD4}
+  .crow .ic{width:15px;height:15px;flex:0 0 auto;color:#7C8590}
+  .crow.on .ic{color:#EAF2FB}
+  .crow .ic svg{width:15px;height:15px;display:block}
+  .crow .chev{margin-left:auto;color:#B4BAC2;width:12px;height:12px}
+  .crow .chev svg{width:12px;height:12px;display:block}
+  .cprev{flex:1 1 auto;padding:18px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:#8A929C;font-size:12px}
+
+  .w-status{height:28px;display:flex;align-items:center;justify-content:space-between;padding:0 14px;border-top:1px solid #EDF0F4;font-size:11.5px;color:#8A929C}
+  .win.dk .w-status{border-top-color:#1D2128;color:#6B737D}
+
+  /* ---------- menu ---------- */
+  .menu{width:246px;padding:6px;border-radius:11px;font-size:13px;line-height:1;
+    --panel:#16181D;--hair:rgba(255,255,255,.065);--ink:#EDEFF2;--ink2:#98A0AA;
+    --dim:#4A5159;--hover:rgba(255,255,255,.075);--acc:#5FA8E8;
+    background:var(--panel);color:var(--ink);
+    box-shadow:0 18px 44px rgba(0,0,0,.5),0 0 0 1px rgba(255,255,255,.055)}
+  .menu.lt{--panel:#FFFFFF;--hair:#E4E7EC;--ink:#15181D;--ink2:#6B737D;--dim:#B4BAC2;--hover:#EFF2F6;--acc:#2F6FB3;
+    box-shadow:0 16px 40px rgba(19,26,38,.16),0 0 0 1px #E2E5EA}
+  .slab{padding:3px;border-radius:8px;background:rgba(255,255,255,.06);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.06),inset 0 0 0 1px rgba(255,255,255,.03)}
+  .menu.lt .slab{background:#EFF3F8;box-shadow:inset 0 1px 0 #FFF,inset 0 0 0 1px #E6EBF2}
+  .item{position:relative;display:flex;align-items:center;gap:11px;height:30px;padding:0 10px 0 8px;border-radius:6px;white-space:nowrap}
+  .item .ic{flex:0 0 16px;width:16px;height:16px;color:var(--ink2);display:flex}
+  .item .ic svg{width:16px;height:16px;display:block}
+  .item .lbl{flex:1 1 auto}
+  .item .kbd{flex:0 0 auto;font-size:11.5px;color:var(--ink2);opacity:.72;font-variant-numeric:tabular-nums}
+  .item .chev{flex:0 0 auto;width:12px;height:12px;color:var(--ink2);opacity:.8}
+  .item .chev svg{width:12px;height:12px;display:block}
+  .item:hover{background:var(--hover)}
+  .item.dim{color:var(--dim)}
+  .item.dim .ic{opacity:.6}
+  .item.acc{background:var(--hover)}
+  .item.acc::before{content:"";position:absolute;left:-3px;top:8px;bottom:8px;width:2px;border-radius:2px;background:var(--acc)}
+  .sec{display:flex;align-items:center;gap:9px;padding:12px 10px 5px 8px;font-size:11.5px;color:var(--ink2);opacity:.85}
+  .sec::after{content:"";flex:1 1 auto;height:1px;background:var(--hair)}
+  .sep{height:1px;background:var(--hair);margin:6px 10px 6px 8px}
+
+  /* action (⋯) panel */
+  .act{width:270px;padding:12px;border-radius:12px;background:#FFF;border:1px solid #E3E6EB;
+    box-shadow:0 18px 42px rgba(19,26,38,.14);font-size:13px;color:#15181D}
+  .act h4{margin:0 0 2px;font-size:12.5px;font-weight:600}
+  .act p{margin:0 0 10px;font-size:11.5px;color:#8A929C;line-height:1.55}
+  .agrid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
+  .ab{display:flex;flex-direction:column;align-items:center;gap:5px;padding:10px 4px 8px;border-radius:8px;background:#F5F7FA;font-size:11.5px;color:#3A414C}
+  .ab .ic{width:18px;height:18px;color:#5F6773}
+  .ab .ic svg{width:18px;height:18px;display:block}
+
+  code{font-family:"Cascadia Mono",Consolas,monospace;font-size:11.5px;background:#E9ECF1;padding:1px 4px;border-radius:4px}
+  .spec{max-width:960px}
+  .spec table{border-collapse:collapse;font-size:12.5px;width:100%}
+  .spec td{padding:8px 14px 8px 0;border-bottom:1px solid #E3E6EB;vertical-align:top;color:var(--txt2);line-height:1.65}
+  .spec td:first-child{color:var(--txt);font-weight:600;width:132px;white-space:nowrap}
+</style>
+</head>
+<body>
+
+<h1>Fileman v3 — 按 Finder 的理念重排</h1>
+<p class="lede">
+  Finder 有标签页（10.9 起，<b>⌘T</b> 新建，标签栏右端就是 <b>+</b>），所以你那个 + 号的方向是对的，直接照抄 Finder 的整套行为即可。
+  真正值得学的不是「标签」，而是它<b>控制菜单长度</b>的三个手段：按选中对象换菜单、低频动作收进工具栏的 ⋯、第三方动作走「服务」子菜单。
+  另外提醒一句：<b>Apple 自己在 macOS 26 Tahoe 给菜单项加图标，被用户骂成噪音</b>，这就印证了不该每项都画图标。
+</p>
+
+<h2>借鉴清单</h2>
+<table class="memo">
+  <tr><td>标签页</td><td>⌘T 新建、标签栏右端 +、⇧⌘T 显隐标签栏、⌘W 关、拖标签离开变窗口、窗口→合并所有窗口、把文件拖到别的标签上（悬停切换）</td><td class="yes">抄</td></tr>
+  <tr><td>按对象换菜单</td><td>选文件 / 选文件夹 / 选多项 / 空白，四套不同菜单。这一条比任何分组都更能缩短菜单</td><td class="yes">抄</td></tr>
+  <tr><td>工具栏 ⋯</td><td>低频动作（压缩、打印、共享、标签、显示选项）收进一个动作面板，右键菜单只留高频</td><td class="yes">抄</td></tr>
+  <tr><td>服务 / 快速操作</td><td>第三方动作进「服务」子菜单，可在设置里勾选启用 —— 正好对上你的「第三方放一块 + 可自定义」</td><td class="yes">抄</td></tr>
+  <tr><td>分栏视图</td><td>一列一级往下钻，父级始终可见。深目录比列表视图快得多，是 Finder 最值钱的一个视图</td><td class="yes">抄</td></tr>
+  <tr><td>底部路径栏</td><td>状态栏同时给出完整路径，每段可点。比顶部面包屑省一行，还能常驻</td><td class="yes">抄</td></tr>
+  <tr><td>空格快速预览</td><td>不打开应用就能看图/文档。已有检查器，扩成浮层即可</td><td class="yes">抄</td></tr>
+  <tr><td>用所选新建文件夹</td><td>选中一堆文件 → 一键打包进新文件夹。Finder 里用了就回不去</td><td class="yes">抄</td></tr>
+  <tr><td>彩色标签</td><td>跨目录分类很香，但要落 NTFS 扩展属性 + 索引，工程量独立，别混进这轮</td><td class="later">缓</td></tr>
+  <tr><td>画廊视图</td><td>横向缩略图带大预览，主要服务照片浏览。我们的检查器已覆盖大半</td><td class="no">不抄</td></tr>
+  <tr><td>Liquid Glass 半透明</td><td>macOS 26 的玻璃风在暗色下糊成一片，Windows 上还要跟 DWM 打架</td><td class="no">不抄</td></tr>
+</table>
+
+<div class="row">
+  <div class="cell">
+    <div class="cap"><b>整窗</b> · 标签栏（+ = 新标签页）+ 工具栏（视图切换 / 分组 / ⋯ 动作 / 搜索）+ 底部路径状态栏</div>
+    <div id="stage-win"></div>
+  </div>
+</div>
+
+<div class="row">
+  <div class="cell">
+    <div class="cap"><b>分栏视图</b> · 新增第三视图，父级列常驻可读</div>
+    <div id="stage-col"></div>
+  </div>
+  <div class="cell">
+    <div class="cap"><b>工具栏 ⋯</b> · 低频动作挪到这里，右键菜单才有资格变短</div>
+    <div id="stage-act"></div>
+  </div>
+</div>
+
+<h2>四套右键菜单（同一份「按对象换菜单」）</h2>
+<div class="row" id="stage-menus"></div>
+
+<h2>落地顺序</h2>
+<div class="spec">
+  <table>
+    <tr><td>第一步</td><td>标签页状态模型：每组标签各自持有 <code>cwd / history / entries / 选中 / 视图</code>，标签栏渲染 + ⌘T / ⌘W / 拖拽换位。这一步把 <code>State</code> 从单份改成 <code>Vec&lt;Tab&gt;</code> + active 索引，动的地方最多</td></tr>
+    <tr><td>第二步</td><td>浅色主题：<code>T</code> 令牌拆成深浅两套 + 干掉 <code>#16181d</code> 这类硬编码；切换走系统深浅色</td></tr>
+    <tr><td>第三步</td><td>右键菜单重写：四套对象菜单 + 分组 + 稀疏图标 + 服务子菜单；配置存 <code>group/order/visible</code></td></tr>
+    <tr><td>第四步</td><td>工具栏 ⋯ 动作面板，把低频项从右键菜单里搬走</td></tr>
+    <tr><td>第五步</td><td>分栏视图（新视图，不动现有列表/网格）</td></tr>
+    <tr><td>第六步</td><td>空格快速预览、用所选新建文件夹、底部路径栏</td></tr>
+  </table>
+</div>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-open" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 4h4a2 2 0 0 1 2 2v4M19 4l-7 7"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></symbol>
+  <symbol id="i-print" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V4h10v5"/><rect x="4" y="9" width="16" height="7" rx="2"/><path d="M7 13h10v7H7z"/><path d="M17 11.5h.01"/></symbol>
+  <symbol id="i-term" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M7.5 9.5 10 12l-2.5 2.5M12.5 15h4"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h11M11 8l4 4-4 4"/><path d="M18 5h2v14h-2"/></symbol>
+  <symbol id="i-zip" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="4" width="15" height="16" rx="2.5"/><path d="M12 4v3M12 9v2M12 13v2"/><path d="M10.5 17h3"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7 4.5 12 9 17M15 7l4.5 5L15 17"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2.8"/><path d="M12 4v1.8M12 18.2V20M4 12h1.8M18.2 12H20M6.3 6.3l1.3 1.3M16.4 16.4l1.3 1.3M17.7 6.3l-1.3 1.3M7.6 16.4l-1.3 1.3"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2.5h8A1.5 1.5 0 0 1 20.5 10v7A1.5 1.5 0 0 1 19 18.5H5A1.5 1.5 0 0 1 3.5 17z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4.5h7l4 4v11a1 1 0 0 1-1 1h-10a1 1 0 0 1-1-1v-14a1 1 0 0 1 1-1z"/><path d="M13.4 4.6V9h4"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m12 4.5 2.4 4.9 5.4.8-3.9 3.8.9 5.4-4.8-2.5-4.8 2.5.9-5.4L4.2 10.2l5.4-.8z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.8"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 7h15M9.5 7V4.8h5V7M6.8 7l.9 12.2a1 1 0 0 0 1 .8h6.6a1 1 0 0 0 1-.8L17.2 7"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 5.5 16 12l-6.5 6.5"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6 8.5 12l6 6"/></symbol>
+  <symbol id="i-fwd" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6l6 6-6 6"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></symbol>
+  <symbol id="i-cols" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.5 4.5v15M15 4.5v15"/></symbol>
+  <symbol id="i-dots" viewBox="0 0 24 24" fill="currentColor"><circle cx="6" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18" cy="12" r="1.6"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10M8.5 7.5 12 4l3.5 3.5"/><path d="M5 13v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5"/></symbol>
+  <symbol id="i-tag" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 11.2V5.8a1.3 1.3 0 0 1 1.3-1.3h5.4a1.3 1.3 0 0 1 .9.4l7.1 7.1a1.3 1.3 0 0 1 0 1.8l-5.4 5.4a1.3 1.3 0 0 1-1.8 0L4.9 12.1a1.3 1.3 0 0 1-.4-.9z"/><circle cx="8.6" cy="8.6" r="1.3"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.6v.9"/></symbol>
+  <symbol id="i-min" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 12h12"/></symbol>
+  <symbol id="i-max" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+</defs></svg>
+
+<script>
+const ICON = id => `<span class="ic">${id?`<svg><use href="#i-${id}"/></svg>`:''}</span>`;
+
+function render(spec){
+  return spec.map(b => {
+    if (b.sep) return `<div class="sep"></div>`;
+    const head = b.g ? `<div class="sec">${b.g}</div>` : '';
+    const rows = b.items.map(it => `
+      <div class="item${it.dim?' dim':''}${it.acc?' acc':''}">
+        ${ICON(it.i||'')}
+        <span class="lbl">${it.t}</span>
+        ${it.k?`<span class="kbd">${it.k}</span>`:''}
+        ${it.sub?`<span class="chev"><svg><use href="#i-chev"/></svg></span>`:''}
+      </div>`).join('');
+    return b.slab ? `<div class="slab">${rows}</div>` : head + rows;
+  }).join('');
+}
+
+/* ---- 四套菜单：按选中对象换，而不是一份菜单管所有场景 ---- */
+const M_FILE = [
+  {slab:1, items:[
+    {t:'打开', k:'Enter', acc:1},
+    {i:'open', t:'打开方式', sub:1},
+    {t:'快速预览', k:'Space'},
+  ]},
+  {items:[
+    {t:'复制', k:'Ctrl C'},
+    {t:'剪切', k:'Ctrl X'},
+    {t:'拷贝路径', k:'Ctrl Shift C'},
+  ]},
+  {items:[
+    {t:'重命名', k:'F2'},
+    {t:'移到回收站', k:'Del'},
+    {t:'显示简介', k:'Alt Enter'},
+  ]},
+  {items:[
+    {i:'print', t:'打印', k:'Ctrl P'},
+    {i:'zip', t:'压缩'},
+    {i:'send', t:'共享', sub:1},
+  ]},
+  {g:'服务', items:[
+    {i:'code', t:'用 VS Code 打开'},
+    {i:'zip', t:'用 7-Zip 解压'},
+  ]},
+];
+
+const M_DIR = [
+  {slab:1, items:[
+    {t:'打开', k:'Enter', acc:1},
+    {t:'在新标签页中打开', k:'Ctrl Enter'},
+    {t:'在新窗口中打开'},
+  ]},
+  {items:[
+    {t:'复制', k:'Ctrl C'},
+    {t:'剪切', k:'Ctrl X'},
+    {t:'粘贴到此处', k:'Ctrl V'},
+  ]},
+  {items:[
+    {t:'重命名', k:'F2'},
+    {t:'移到回收站', k:'Del'},
+    {t:'显示简介', k:'Alt Enter'},
+  ]},
+  {items:[
+    {i:'term', t:'在终端中打开'},
+    {i:'send', t:'共享', sub:1},
+  ]},
+  {g:'服务', items:[
+    {i:'code', t:'用 VS Code 打开'},
+  ]},
+];
+
+const M_EMPTY = [
+  {slab:1, items:[
+    {t:'新建文件夹', k:'Ctrl Shift N', acc:1},
+    {t:'新建文本文档'},
+  ]},
+  {items:[
+    {t:'粘贴', k:'Ctrl V'},
+    {t:'从剪贴板导入图片'},
+  ]},
+  {items:[
+    {t:'排序方式', sub:1},
+    {t:'分组方式', sub:1},
+    {t:'显示选项', sub:1},
+  ]},
+  {items:[
+    {t:'刷新', k:'F5'},
+    {i:'term', t:'在终端中打开'},
+  ]},
+];
+
+const M_MULTI = [
+  {slab:1, items:[
+    {t:'打开 6 项', k:'Enter', acc:1},
+    {t:'用所选项目新建文件夹', k:'Ctrl Shift N'},
+  ]},
+  {items:[
+    {t:'复制', k:'Ctrl C'},
+    {t:'剪切', k:'Ctrl X'},
+    {t:'拷贝 6 个路径'},
+  ]},
+  {items:[
+    {t:'批量重命名…'},
+    {t:'移到回收站', k:'Del'},
+  ]},
+  {items:[
+    {i:'zip', t:'压缩 6 项'},
+    {i:'print', t:'打印 2 项'},
+    {i:'send', t:'共享', sub:1},
+  ]},
+  {g:'服务', items:[{i:'code', t:'用 VS Code 打开'}]},
+];
+
+/* ---- 窗口 ---- */
+const SIDE = [
+  ['收藏',[['star','个人收藏',0],['folder','桌面',0],['folder','下载',0],['folder','文档',1],['folder','图片',0]]],
+  ['位置',[['folder','此电脑',0],['folder','D 盘 · 数据',0]]],
+  ['标记',[['tag','待处理',0],['tag','归档',0]]],
+  ['',[['clock','最近使用',0],['trash','回收站',0]]],
+];
+const FILES = [
+  ['folder','项目文档','2026-11-20 14:02','文件夹',1],
+  ['file','季度汇报.docx','2026-11-22 09:41','1.2 MB',0],
+  ['file','预算表.xlsx','2026-11-21 18:03','486 KB',0],
+  ['file','接口说明.md','2026-11-19 11:20','12 KB',0],
+  ['file','备份-2211.zip','2026-11-18 22:55','64 MB',0],
+  ['file','截图-221123.png','2026-11-23 10:14','820 KB',0],
+];
+
+document.getElementById('stage-win').innerHTML = `
+<div class="win">
+  <div class="w-title">
+    <div class="tab on"><span class="dot"></span>文档<span class="x"><svg><use href="#i-x"/></svg></span></div>
+    <div class="tab"><span class="dot"></span>下载<span class="x"><svg><use href="#i-x"/></svg></span></div>
+    <div class="tab"><span class="dot"></span>D 盘 · 数据<span class="x"><svg><use href="#i-x"/></svg></span></div>
+    <div class="tadd"><svg width="15" height="15"><use href="#i-plus"/></svg></div>
+    <div class="wspacer"></div>
+    <div class="wctl">
+      <div class="wbtn"><svg width="14" height="14"><use href="#i-min"/></svg></div>
+      <div class="wbtn"><svg width="13" height="13"><use href="#i-max"/></svg></div>
+      <div class="wbtn"><svg width="12" height="12"><use href="#i-x"/></svg></div>
+    </div>
+  </div>
+  <div class="w-tools">
+    <div class="tbtn"><svg width="15" height="15"><use href="#i-back"/></svg></div>
+    <div class="tbtn dis"><svg width="15" height="15"><use href="#i-fwd"/></svg></div>
+    <div class="title-lbl">文档</div>
+    <div class="wspacer"></div>
+    <div class="seg">
+      <i><svg width="14" height="14"><use href="#i-list"/></svg></i>
+      <i><svg width="14" height="14"><use href="#i-grid"/></svg></i>
+      <i class="on"><svg width="14" height="14"><use href="#i-cols"/></svg></i>
+    </div>
+    <div class="tbtn"><svg width="15" height="15"><use href="#i-share"/></svg></div>
+    <div class="tbtn"><svg width="15" height="15"><use href="#i-tag"/></svg></div>
+    <div class="tbtn"><svg width="15" height="15"><use href="#i-dots"/></svg></div>
+    <div class="search"><svg width="13" height="13"><use href="#i-search"/></svg>搜索</div>
+  </div>
+  <div class="w-body">
+    <div class="w-side">
+      ${SIDE.map(([g,rows])=>`${g?`<div class="sgroup">${g}</div>`:''}${rows.map(([ic,t,on])=>`<div class="srow${on?' on':''}"><span class="ic"><svg><use href="#i-${ic}"/></svg></span>${t}</div>`).join('')}`).join('')}
+    </div>
+    <div class="w-main">
+      <div class="lhead"><span style="flex:1">名称</span><span style="width:120px">修改日期</span><span style="width:70px;text-align:right">大小</span></div>
+      ${FILES.map(([ic,n,d,s,on])=>`<div class="lrow${on?' on':''}"><span class="ic"><svg><use href="#i-${ic}"/></svg></span><span style="flex:1">${n}</span><span style="width:120px;color:#8A929C">${d}</span><span style="width:70px;text-align:right;color:#8A929C">${s}</span></div>`).join('')}
+    </div>
+  </div>
+  <div class="w-status"><span>此电脑 › 文档 › 项目文档</span><span>共 6 项 · 可用 12.4 GB</span></div>
+</div>`;
+
+/* ---- 分栏视图 ---- */
+const COL1 = [['folder','项目文档',2],['folder','截图',0],['file','预算表.xlsx',0],['file','接口说明.md',0]];
+const COL2 = [['folder','2026 Q4',2],['folder','归档',0],['file','需求v3.docx',0],['file','排期.xlsx',0]];
+const COL3 = [['file','季度汇报.docx',1],['file','复盘.md',0],['file','预算表.xlsx',0]];
+document.getElementById('stage-col').innerHTML = `
+<div class="win" style="width:700px">
+  <div class="w-tools" style="border-top-left-radius:13px;border-top-right-radius:13px">
+    <div class="tbtn"><svg width="15" height="15"><use href="#i-back"/></svg></div>
+    <div class="title-lbl">文档</div><div class="wspacer"></div>
+    <div class="seg"><i><svg width="14" height="14"><use href="#i-list"/></svg></i><i><svg width="14" height="14"><use href="#i-grid"/></svg></i><i class="on"><svg width="14" height="14"><use href="#i-cols"/></svg></i></div>
+  </div>
+  <div class="w-body" style="height:300px">
+    <div class="cols">
+      <div class="col" style="width:180px">${COL1.map(([ic,t,on])=>`<div class="crow${on==1?' on':on==2?' trail':''}"><span class="ic"><svg><use href="#i-${ic}"/></svg></span>${t}${ic=='folder'?'<span class="chev"><svg><use href="#i-chev"/></svg></span>':''}</div>`).join('')}</div>
+      <div class="col pick" style="width:180px">${COL2.map(([ic,t,on])=>`<div class="crow${on==1?' on':on==2?' trail':''}"><span class="ic"><svg><use href="#i-${ic}"/></svg></span>${t}${ic=='folder'?'<span class="chev"><svg><use href="#i-chev"/></svg></span>':''}</div>`).join('')}</div>
+      <div class="col" style="width:180px">${COL3.map(([ic,t,on])=>`<div class="crow${on?' on':''}"><span class="ic"><svg><use href="#i-${ic}"/></svg></span>${t}</div>`).join('')}</div>
+      <div class="cprev"><svg width="42" height="42" style="color:#C2C8D0"><use href="#i-file"/></svg><span>季度汇报.docx</span><span style="color:#B4BAC2">1.2 MB · 11-22 修改</span></div>
+    </div>
+  </div>
+  <div class="w-status"><span>此电脑 › 文档 › 项目文档 › 2026 Q4</span><span>共 3 项</span></div>
+</div>`;
+
+/* ---- ⋯ 动作面板 ---- */
+document.getElementById('stage-act').innerHTML = `
+<div class="act">
+  <h4>季度汇报.docx</h4>
+  <p>低频动作都在这儿，右键菜单才能只留常用的那几个。</p>
+  <div class="agrid">
+    <div class="ab"><span class="ic"><svg><use href="#i-share"/></svg></span>共享</div>
+    <div class="ab"><span class="ic"><svg><use href="#i-tag"/></svg></span>标签</div>
+    <div class="ab"><span class="ic"><svg><use href="#i-zip"/></svg></span>压缩</div>
+    <div class="ab"><span class="ic"><svg><use href="#i-print"/></svg></span>打印</div>
+    <div class="ab"><span class="ic"><svg><use href="#i-info"/></svg></span>简介</div>
+    <div class="ab"><span class="ic"><svg><use href="#i-gear"/></svg></span>选项</div>
+  </div>
+</div>`;
+
+/* ---- 四套菜单并排 ---- */
+document.getElementById('stage-menus').innerHTML = [
+  ['选中 1 个文件', M_FILE, ''],
+  ['选中 1 个文件夹', M_DIR, ''],
+  ['空白处', M_EMPTY, ''],
+  ['选中 6 项', M_MULTI, ''],
+].map(([cap, spec, cls]) => `
+  <div class="cell">
+    <div class="cap"><b>${cap}</b></div>
+    <div style="background:#0B0C0F;padding:20px;border-radius:14px">
+      <div class="menu ${cls}">${render(spec)}</div>
+    </div>
+  </div>`).join('');
+</script>
+</body>
+</html>

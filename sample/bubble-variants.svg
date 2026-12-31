@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1560 620" width="1560" height="620">
+<rect width="1560" height="620" fill="#F4F4F2"/>
+<g transform="translate(0,-215)">
+<line x1="500.015" y1="300" x2="500.015" y2="745" stroke="#CFCFCA" stroke-width="1" stroke-dasharray="7 7"/>
+<path d="M649.26,310.45 H350.74 c-88.1,0-160.18,72.08-160.18,160.18 h0 c0,88.09,72.08,160.17,160.18,160.17 ,0,0,62.56,0,88.72,24.27 ,13.47,12.5,40,53.63,66.59,53.66 s53.43-41.1,67-53.66 c26.16-24.27,76.24-24.27,76.24-24.27 ,88.1,0,160.18-72.08,160.18-160.17 h0 C809.44,382.53,737.36,310.45,649.26,310.45 Z" fill="#FFFFFF" stroke="#8C8C88" stroke-width="2.5" stroke-linejoin="round"/>
+</g>
+<text x="500.015" y="52" text-anchor="middle" font-family="Segoe UI,Microsoft YaHei,sans-serif" font-size="17" fill="#2C2C2A">原图 bubble.svg</text>
+<text x="500.015" y="582" text-anchor="middle" font-family="Segoe UI,Microsoft YaHei,sans-serif" font-size="14" fill="#5F5E5A">尖端偏右 6.04 · 两侧肩距 88.72 / 76.24</text>
+<g transform="translate(655,-215)">
+<line x1="500.015" y1="300" x2="500.015" y2="745" stroke="#CFCFCA" stroke-width="1" stroke-dasharray="7 7"/>
+<path d="M 350.735,310.45 H 649.295 A 160.175,160.175 0 0 1 649.295,630.8 C 649.295,630.8 586.73,630.8 560.57,655.07 C 547.1,667.57 520.57,708.7 500.015,708.73 C 479.46,708.7 452.93,667.57 439.46,655.07 C 413.3,630.8 350.735,630.8 350.735,630.8 A 160.175,160.175 0 0 1 350.735,310.45 Z" fill="#FFFFFF" stroke="#8C8C88" stroke-width="2.5" stroke-linejoin="round"/>
+</g>
+<text x="1155.015" y="52" text-anchor="middle" font-family="Segoe UI,Microsoft YaHei,sans-serif" font-size="17" fill="#2C2C2A">第一次优化：对称修正</text>
+<text x="1155.015" y="582" text-anchor="middle" font-family="Segoe UI,Microsoft YaHei,sans-serif" font-size="14" fill="#5F5E5A">肩距统一 88.72 · 尖端回到中线 500.015</text>
+</svg>

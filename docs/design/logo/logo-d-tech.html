@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1640">
+<title>Winova D 地平线 — 三种科技感</title>
+<style>
+  :root {
+    --paper: #f1f0ea;
+    --plate: #e5e4dc;
+    --ink: #141816;
+    --ink2: #5b615c;
+    --ink3: #898e88;
+    --jade: #0e7c6b;
+    --line: rgba(20, 24, 22, .14);
+    --line-soft: rgba(20, 24, 22, .075);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+
+  body {
+    width: 1640px;
+    min-height: 980px;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .board {
+    width: 1640px;
+    min-height: 980px;
+    padding: 44px 64px 30px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .masthead {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 40px;
+    padding-bottom: 22px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .masthead h1 {
+    margin: 0;
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 31px;
+    font-weight: 600;
+    letter-spacing: -.015em;
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  .masthead h1 .cn {
+    margin-left: 13px;
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    font-size: 18px;
+    font-weight: 500;
+    letter-spacing: .05em;
+    color: var(--ink2);
+  }
+
+  .masthead-right {
+    display: flex;
+    align-items: flex-end;
+    gap: 22px;
+  }
+
+  .masthead p {
+    margin: 0;
+    max-width: 470px;
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--ink2);
+    text-align: right;
+  }
+
+  .baseline {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .baseline svg {
+    width: 40px;
+    height: 40px;
+    filter: drop-shadow(0 4px 6px rgba(20, 24, 22, .14));
+  }
+
+  .baseline span {
+    font-size: 9px;
+    color: var(--ink3);
+    white-space: nowrap;
+  }
+
+  .routes {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    flex: 1;
+  }
+
+  .route {
+    padding: 24px 30px 0;
+    border-right: 1px solid var(--line);
+  }
+
+  .route:first-child { padding-left: 0; }
+  .route:last-child { padding-right: 0; border-right: 0; }
+
+  .dhead {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+
+  .dhead .tag {
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 11px;
+    letter-spacing: .04em;
+    color: var(--jade);
+  }
+
+  .dhead h2 {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: .03em;
+  }
+
+  .why {
+    margin: 8px 0 17px;
+    min-height: 60px;
+    font-size: 12px;
+    line-height: 1.65;
+    color: var(--ink2);
+  }
+
+  .stage {
+    position: relative;
+    height: 278px;
+    display: grid;
+    place-items: center;
+    background: var(--plate);
+    border: 1px solid var(--line-soft);
+  }
+
+  .stage .big {
+    width: 208px;
+    height: 208px;
+    filter: drop-shadow(0 14px 20px rgba(20, 24, 22, .17));
+  }
+
+  .sizes {
+    display: flex;
+    align-items: flex-end;
+    gap: 22px;
+    height: 86px;
+    padding: 14px 0 13px;
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .size {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .size .glyph { display: block; filter: drop-shadow(0 3px 4px rgba(20, 24, 22, .13)); }
+
+  .size span {
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 9px;
+    letter-spacing: .07em;
+    color: var(--ink3);
+  }
+
+  .lockup {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    height: 66px;
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .lockup .lk-icon {
+    width: 32px;
+    height: 32px;
+    filter: drop-shadow(0 4px 6px rgba(20, 24, 22, .14));
+  }
+
+  .lockup .wm {
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: -.015em;
+    line-height: 1;
+  }
+
+  .lockup .cn {
+    margin-left: 3px;
+    font-size: 8.5px;
+    letter-spacing: .15em;
+    color: var(--ink3);
+  }
+
+  .docktest { padding-top: 12px; }
+
+  .docktest .label {
+    margin-bottom: 6px;
+    font-size: 9.5px;
+    color: var(--ink3);
+  }
+
+  .dock {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: max-content;
+    padding: 5px 8px;
+    background: rgba(255, 255, 255, .48);
+    border: 1px solid rgba(20, 24, 22, .13);
+    border-radius: 12px;
+    box-shadow: 0 8px 16px rgba(20, 24, 22, .06);
+  }
+
+  .dock .app {
+    width: 30px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    background: rgba(20, 24, 22, .055);
+    color: var(--ink2);
+  }
+
+  .dock .app svg { width: 15px; height: 15px; opacity: .5; }
+
+  .dock .logo { width: 34px; height: 34px; }
+
+  .verdict {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 40px;
+    margin-top: 20px;
+    padding-top: 15px;
+    border-top: 1px solid var(--line);
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--ink2);
+  }
+
+  .verdict .type {
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 10px;
+    letter-spacing: .02em;
+    color: var(--ink3);
+    white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <!-- 原 D -->
+    <symbol id="origD" viewBox="0 0 256 256">
+      <rect width="256" height="256" rx="58" fill="#141816"/>
+      <g transform="rotate(-8 128 124)">
+        <path d="M94 72H160L180 92V158Q180 176 162 176H94Q76 176 76 158V90Q76 72 94 72Z" fill="#F2F1EC"/>
+      </g>
+      <rect x="44" y="176" width="168" height="26" rx="13" fill="#0E7C6B"/>
+    </symbol>
+
+    <!-- D1 插槽：玉青屏框 + 底边插脚 + Dock 槽 -->
+    <symbol id="d1" viewBox="0 0 256 256">
+      <rect width="256" height="256" rx="58" fill="#141816"/>
+      <rect x="44" y="174" width="168" height="26" rx="6" fill="#0E7C6B"/>
+      <rect x="112" y="168" width="32" height="10" rx="3" fill="#141816"/>
+      <g transform="rotate(-8 128 118)">
+        <path d="M86 64H162L180 82V162Q180 178 164 178H86Q70 178 70 162V80Q70 64 86 64Z" fill="#0E7C6B"/>
+        <path d="M96 78H156L166 88V152Q166 166 154 166H96Q84 166 84 152V90Q84 78 96 78Z" fill="#F2F1EC"/>
+        <rect x="116" y="166" width="24" height="18" rx="3" fill="#F2F1EC"/>
+      </g>
+    </symbol>
+
+    <!-- D2 叠层：后面玉青，前面纸白 -->
+    <symbol id="d2" viewBox="0 0 256 256">
+      <rect width="256" height="256" rx="58" fill="#141816"/>
+      <g transform="rotate(-8 128 118)">
+        <path d="M82 60H158L176 78V158Q176 174 160 174H82Q66 174 66 158V76Q66 60 82 60Z" fill="#0E7C6B"/>
+      </g>
+      <rect x="44" y="174" width="168" height="26" rx="6" fill="#0E7C6B"/>
+      <g transform="rotate(-8 128 126)">
+        <path d="M94 78H160L180 98V164Q180 180 164 180H94Q78 180 78 164V94Q78 78 94 78Z" fill="#F2F1EC"/>
+      </g>
+    </symbol>
+
+    <!-- D3 像素角：三级像素缺角 + 玉青底轨 -->
+    <symbol id="d3" viewBox="0 0 256 256">
+      <rect width="256" height="256" rx="58" fill="#141816"/>
+      <rect x="44" y="176" width="168" height="20" rx="4" fill="#0E7C6B"/>
+      <g transform="rotate(-8 128 124)">
+        <path d="M94 72H150V84H162V96H174V108H180V158Q180 176 162 176H94Q76 176 76 158V90Q76 72 94 72Z" fill="#F2F1EC"/>
+        <rect x="84" y="160" width="88" height="6" rx="3" fill="#0E7C6B"/>
+      </g>
+    </symbol>
+
+    <symbol id="folder" viewBox="0 0 24 24">
+      <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    </symbol>
+    <symbol id="globe" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
+      <path d="M3.6 12h16.8M12 3.5c2.4 2.3 3.6 5.2 3.6 8.5S14.4 18.2 12 20.5C9.6 18.2 8.4 15.3 8.4 12S9.6 5.8 12 3.5z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    </symbol>
+    <symbol id="play" viewBox="0 0 24 24">
+      <path d="M8 5.5 19 12 8 18.5z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    </symbol>
+  </defs>
+</svg>
+
+<div class="board">
+  <header class="masthead">
+    <h1>D 地平线<span class="cn">三种科技感</span></h1>
+    <div class="masthead-right">
+      <p>D 的关系不动：纸白面板 + 玉青 Dock。科技感从结构来——插槽、叠层、像素缺角；不发光，不画电路。</p>
+      <div class="baseline">
+        <svg viewBox="0 0 256 256"><use href="#origD"/></svg>
+        <span>原 D</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="routes">
+    <section class="route">
+      <div class="dhead">
+        <span class="tag">D1</span>
+        <h2>插槽</h2>
+      </div>
+      <p class="why">屏边一圈玉青，底边一根插脚落进 Dock 的槽。面板像真的装进去，Dock 不再只是托着。</p>
+
+      <div class="stage">
+        <svg class="big" viewBox="0 0 256 256" aria-label="D1 插槽"><use href="#d1"/></svg>
+      </div>
+
+      <div class="sizes">
+        <div class="size"><svg class="glyph" width="56" height="56" viewBox="0 0 256 256"><use href="#d1"/></svg><span>56</span></div>
+        <div class="size"><svg class="glyph" width="28" height="28" viewBox="0 0 256 256"><use href="#d1"/></svg><span>28</span></div>
+        <div class="size"><svg class="glyph" width="16" height="16" viewBox="0 0 256 256"><use href="#d1"/></svg><span>16</span></div>
+      </div>
+
+      <div class="lockup">
+        <svg class="lk-icon" viewBox="0 0 256 256"><use href="#d1"/></svg>
+        <span class="wm">Winova</span>
+        <span class="cn">新窗</span>
+      </div>
+
+      <div class="docktest">
+        <div class="label">在 Dock 中</div>
+        <div class="dock">
+          <span class="app"><svg><use href="#folder"/></svg></span>
+          <svg class="logo" viewBox="0 0 256 256"><use href="#d1"/></svg>
+          <span class="app"><svg><use href="#globe"/></svg></span>
+          <span class="app"><svg><use href="#play"/></svg></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="route">
+      <div class="dhead">
+        <span class="tag">D2</span>
+        <h2>叠层</h2>
+      </div>
+      <p class="why">后面一块玉青，前面一块纸白，错开一点。像两层窗口，也像两块玻璃压在一起。</p>
+
+      <div class="stage">
+        <svg class="big" viewBox="0 0 256 256" aria-label="D2 叠层"><use href="#d2"/></svg>
+      </div>
+
+      <div class="sizes">
+        <div class="size"><svg class="glyph" width="56" height="56" viewBox="0 0 256 256"><use href="#d2"/></svg><span>56</span></div>
+        <div class="size"><svg class="glyph" width="28" height="28" viewBox="0 0 256 256"><use href="#d2"/></svg><span>28</span></div>
+        <div class="size"><svg class="glyph" width="16" height="16" viewBox="0 0 256 256"><use href="#d2"/></svg><span>16</span></div>
+      </div>
+
+      <div class="lockup">
+        <svg class="lk-icon" viewBox="0 0 256 256"><use href="#d2"/></svg>
+        <span class="wm">Winova</span>
+        <span class="cn">新窗</span>
+      </div>
+
+      <div class="docktest">
+        <div class="label">在 Dock 中</div>
+        <div class="dock">
+          <span class="app"><svg><use href="#folder"/></svg></span>
+          <svg class="logo" viewBox="0 0 256 256"><use href="#d2"/></svg>
+          <span class="app"><svg><use href="#globe"/></svg></span>
+          <span class="app"><svg><use href="#play"/></svg></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="route">
+      <div class="dhead">
+        <span class="tag">D3</span>
+        <h2>像素角</h2>
+      </div>
+      <p class="why">右上从斜切改成 3 级像素缺角，底边一条玉青线。科技感最轻，D 的安静不变。</p>
+
+      <div class="stage">
+        <svg class="big" viewBox="0 0 256 256" aria-label="D3 像素角"><use href="#d3"/></svg>
+      </div>
+
+      <div class="sizes">
+        <div class="size"><svg class="glyph" width="56" height="56" viewBox="0 0 256 256"><use href="#d3"/></svg><span>56</span></div>
+        <div class="size"><svg class="glyph" width="28" height="28" viewBox="0 0 256 256"><use href="#d3"/></svg><span>28</span></div>
+        <div class="size"><svg class="glyph" width="16" height="16" viewBox="0 0 256 256"><use href="#d3"/></svg><span>16</span></div>
+      </div>
+
+      <div class="lockup">
+        <svg class="lk-icon" viewBox="0 0 256 256"><use href="#d3"/></svg>
+        <span class="wm">Winova</span>
+        <span class="cn">新窗</span>
+      </div>
+
+      <div class="docktest">
+        <div class="label">在 Dock 中</div>
+        <div class="dock">
+          <span class="app"><svg><use href="#folder"/></svg></span>
+          <svg class="logo" viewBox="0 0 256 256"><use href="#d3"/></svg>
+          <span class="app"><svg><use href="#globe"/></svg></span>
+          <span class="app"><svg><use href="#play"/></svg></span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="verdict">
+    <span>我偏 D1：槽是 Dock 的动作，面板和 Dock 咬在一起；D2 更像软件图层，D3 最克制。</span>
+    <span class="type">Bahnschrift SemiBold / 16px 起</span>
+  </footer>
+</div>
+</body>
+</html>

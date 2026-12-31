@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1640">
+<title>Winova — 四条抽象路线</title>
+<style>
+  :root {
+    --paper: #f1f0ea;
+    --plate: #e5e4dc;
+    --ink: #141816;
+    --ink2: #5b615c;
+    --ink3: #898e88;
+    --jade: #0e7c6b;
+    --line: rgba(20, 24, 22, .14);
+    --line-soft: rgba(20, 24, 22, .075);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+
+  body {
+    width: 1640px;
+    min-height: 1080px;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .board {
+    width: 1640px;
+    min-height: 1080px;
+    padding: 44px 64px 30px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .masthead {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 48px;
+    padding-bottom: 22px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .masthead h1 {
+    margin: 0;
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 31px;
+    font-weight: 600;
+    letter-spacing: -.015em;
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  .masthead h1 .cn {
+    margin-left: 13px;
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    font-size: 18px;
+    font-weight: 500;
+    letter-spacing: .05em;
+    color: var(--ink2);
+  }
+
+  .masthead p {
+    margin: 0;
+    max-width: 520px;
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--ink2);
+    text-align: right;
+  }
+
+  .routes {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-bottom: 1px solid var(--line);
+  }
+
+  .route {
+    padding: 26px 36px 20px;
+    border-right: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .route:nth-child(2n) { border-right: 0; }
+  .route:nth-last-child(-n + 2) { border-bottom: 0; }
+
+  .dhead {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+
+  .dhead .tag {
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 11px;
+    letter-spacing: .04em;
+    color: var(--jade);
+  }
+
+  .dhead h2 {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: .03em;
+  }
+
+  .why {
+    margin: 8px 0 16px;
+    min-height: 40px;
+    font-size: 12px;
+    line-height: 1.65;
+    color: var(--ink2);
+  }
+
+  .stage {
+    position: relative;
+    height: 262px;
+    display: grid;
+    place-items: center;
+    background: var(--plate);
+    border: 1px solid var(--line-soft);
+  }
+
+  .stage .big {
+    width: 208px;
+    height: 208px;
+    filter: drop-shadow(0 14px 20px rgba(20, 24, 22, .17));
+  }
+
+  .under {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    min-height: 82px;
+    padding-top: 12px;
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .sizes {
+    display: flex;
+    align-items: flex-end;
+    gap: 18px;
+  }
+
+  .size {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .size .glyph { display: block; filter: drop-shadow(0 3px 4px rgba(20, 24, 22, .13)); }
+
+  .size span {
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 8.5px;
+    letter-spacing: .06em;
+    color: var(--ink3);
+  }
+
+  .lockup {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .lockup .lk-icon {
+    width: 30px;
+    height: 30px;
+    filter: drop-shadow(0 4px 6px rgba(20, 24, 22, .14));
+  }
+
+  .lockup .wm {
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -.015em;
+    line-height: 1;
+  }
+
+  .lockup .cn {
+    margin-left: 2px;
+    font-size: 8px;
+    letter-spacing: .14em;
+    color: var(--ink3);
+  }
+
+  .docktest {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .docktest .label {
+    font-size: 9px;
+    color: var(--ink3);
+  }
+
+  .dock {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: max-content;
+    padding: 4px 6px;
+    background: rgba(255, 255, 255, .48);
+    border: 1px solid rgba(20, 24, 22, .13);
+    border-radius: 11px;
+    box-shadow: 0 7px 14px rgba(20, 24, 22, .06);
+  }
+
+  .dock .app {
+    width: 26px;
+    height: 26px;
+    display: grid;
+    place-items: center;
+    border-radius: 7px;
+    background: rgba(20, 24, 22, .055);
+    color: var(--ink2);
+  }
+
+  .dock .app svg { width: 14px; height: 14px; opacity: .5; }
+
+  .dock .logo { width: 30px; height: 30px; }
+
+  .verdict {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 40px;
+    padding-top: 16px;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--ink2);
+  }
+
+  .verdict .type {
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 10px;
+    letter-spacing: .02em;
+    color: var(--ink3);
+    white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <!-- A 双 V W：左 V 纸白，右 V 玉青，右 V 略低 -->
+    <symbol id="markA" viewBox="0 0 256 256">
+      <rect width="256" height="256" rx="58" fill="#141816"/>
+      <path d="M50 74 92 180 130 74" fill="none" stroke="#F2F1EC" stroke-width="30" stroke-linecap="butt" stroke-linejoin="round"/>
+      <path d="M140 80 182 186 216 80" fill="none" stroke="#0E7C6B" stroke-width="30" stroke-linecap="butt" stroke-linejoin="round"/>
+    </symbol>
+
+    <!-- B 切口 W：玉青外壳右上缺角，纸白 W 是开出来的口 -->
+    <symbol id="markB" viewBox="0 0 256 256">
+      <path d="M58 0H222L256 34V198Q256 256 198 256H58Q0 256 0 198V58Q0 0 58 0Z" fill="#0E7C6B"/>
+      <path d="M56 76 96 180 128 76 160 180 200 76" fill="none" stroke="#F2F1EC" stroke-width="34" stroke-linecap="butt" stroke-linejoin="round"/>
+    </symbol>
+
+    <!-- C 错位：墨色外壳上一道折线缝，纸白 + 玉青 -->
+    <symbol id="markC" viewBox="0 0 256 256">
+      <rect width="256" height="256" rx="58" fill="#141816"/>
+      <path d="M80 38V104H176V218" fill="none" stroke="#F2F1EC" stroke-width="40" stroke-linecap="butt" stroke-linejoin="round"/>
+      <path d="M96 38V118H192V218" fill="none" stroke="#0E7C6B" stroke-width="16" stroke-linecap="butt" stroke-linejoin="round"/>
+    </symbol>
+
+    <!-- D 地平线：玉青 Dock 托一块斜的纸白面板 -->
+    <symbol id="markD" viewBox="0 0 256 256">
+      <rect width="256" height="256" rx="58" fill="#141816"/>
+      <g transform="rotate(-8 128 124)">
+        <path d="M94 72H160L180 92V158Q180 176 162 176H94Q76 176 76 158V90Q76 72 94 72Z" fill="#F2F1EC"/>
+      </g>
+      <rect x="44" y="176" width="168" height="26" rx="13" fill="#0E7C6B"/>
+    </symbol>
+
+    <symbol id="folder" viewBox="0 0 24 24">
+      <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    </symbol>
+    <symbol id="globe" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
+      <path d="M3.6 12h16.8M12 3.5c2.4 2.3 3.6 5.2 3.6 8.5S14.4 18.2 12 20.5C9.6 18.2 8.4 15.3 8.4 12S9.6 5.8 12 3.5z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    </symbol>
+    <symbol id="play" viewBox="0 0 24 24">
+      <path d="M8 5.5 19 12 8 18.5z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    </symbol>
+  </defs>
+</svg>
+
+<div class="board">
+  <header class="masthead">
+    <h1>Winova<span class="cn">四条抽象路线</span></h1>
+    <p>不再画窗框、标题栏、翻角。只留三样东西：名字里的 W、错开的缝、托住窗的 Dock。</p>
+  </header>
+
+  <main class="routes">
+    <section class="route">
+      <div class="dhead">
+        <span class="tag">A</span>
+        <h2>双 V W</h2>
+      </div>
+      <p class="why">W 拆成两个 V，左边纸白，右边玉青，右边略低。名字直接，两个 V 是旧/新的抽象；不画窗。</p>
+
+      <div class="stage">
+        <svg class="big" viewBox="0 0 256 256" aria-label="双 V W"><use href="#markA"/></svg>
+      </div>
+
+      <div class="under">
+        <div class="sizes">
+          <div class="size"><svg class="glyph" width="56" height="56" viewBox="0 0 256 256"><use href="#markA"/></svg><span>56</span></div>
+          <div class="size"><svg class="glyph" width="28" height="28" viewBox="0 0 256 256"><use href="#markA"/></svg><span>28</span></div>
+          <div class="size"><svg class="glyph" width="16" height="16" viewBox="0 0 256 256"><use href="#markA"/></svg><span>16</span></div>
+        </div>
+        <div class="lockup">
+          <svg class="lk-icon" viewBox="0 0 256 256"><use href="#markA"/></svg>
+          <span class="wm">Winova</span>
+          <span class="cn">新窗</span>
+        </div>
+        <div class="docktest">
+          <div class="label">在 Dock 中</div>
+          <div class="dock">
+            <span class="app"><svg><use href="#folder"/></svg></span>
+            <svg class="logo" viewBox="0 0 256 256"><use href="#markA"/></svg>
+            <span class="app"><svg><use href="#globe"/></svg></span>
+            <span class="app"><svg><use href="#play"/></svg></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="route">
+      <div class="dhead">
+        <span class="tag">B</span>
+        <h2>切口 W</h2>
+      </div>
+      <p class="why">玉青外壳右上缺一角，纸白 W 是开出来的口。最狠、最省；W 就是名字。</p>
+
+      <div class="stage">
+        <svg class="big" viewBox="0 0 256 256" aria-label="切口 W"><use href="#markB"/></svg>
+      </div>
+
+      <div class="under">
+        <div class="sizes">
+          <div class="size"><svg class="glyph" width="56" height="56" viewBox="0 0 256 256"><use href="#markB"/></svg><span>56</span></div>
+          <div class="size"><svg class="glyph" width="28" height="28" viewBox="0 0 256 256"><use href="#markB"/></svg><span>28</span></div>
+          <div class="size"><svg class="glyph" width="16" height="16" viewBox="0 0 256 256"><use href="#markB"/></svg><span>16</span></div>
+        </div>
+        <div class="lockup">
+          <svg class="lk-icon" viewBox="0 0 256 256"><use href="#markB"/></svg>
+          <span class="wm">Winova</span>
+          <span class="cn">新窗</span>
+        </div>
+        <div class="docktest">
+          <div class="label">在 Dock 中</div>
+          <div class="dock">
+            <span class="app"><svg><use href="#folder"/></svg></span>
+            <svg class="logo" viewBox="0 0 256 256"><use href="#markB"/></svg>
+            <span class="app"><svg><use href="#globe"/></svg></span>
+            <span class="app"><svg><use href="#play"/></svg></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="route">
+      <div class="dhead">
+        <span class="tag">C</span>
+        <h2>错位</h2>
+      </div>
+      <p class="why">墨色外壳上一道折线缝，缝里透出纸白和玉青。没有窗，只有错位。</p>
+
+      <div class="stage">
+        <svg class="big" viewBox="0 0 256 256" aria-label="错位"><use href="#markC"/></svg>
+      </div>
+
+      <div class="under">
+        <div class="sizes">
+          <div class="size"><svg class="glyph" width="56" height="56" viewBox="0 0 256 256"><use href="#markC"/></svg><span>56</span></div>
+          <div class="size"><svg class="glyph" width="28" height="28" viewBox="0 0 256 256"><use href="#markC"/></svg><span>28</span></div>
+          <div class="size"><svg class="glyph" width="16" height="16" viewBox="0 0 256 256"><use href="#markC"/></svg><span>16</span></div>
+        </div>
+        <div class="lockup">
+          <svg class="lk-icon" viewBox="0 0 256 256"><use href="#markC"/></svg>
+          <span class="wm">Winova</span>
+          <span class="cn">新窗</span>
+        </div>
+        <div class="docktest">
+          <div class="label">在 Dock 中</div>
+          <div class="dock">
+            <span class="app"><svg><use href="#folder"/></svg></span>
+            <svg class="logo" viewBox="0 0 256 256"><use href="#markC"/></svg>
+            <span class="app"><svg><use href="#globe"/></svg></span>
+            <span class="app"><svg><use href="#play"/></svg></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="route">
+      <div class="dhead">
+        <span class="tag">D</span>
+        <h2>地平线</h2>
+      </div>
+      <p class="why">一条玉青 Dock，托一块斜的纸白面板。产品自己的界面就是记号；没有画窗。</p>
+
+      <div class="stage">
+        <svg class="big" viewBox="0 0 256 256" aria-label="地平线"><use href="#markD"/></svg>
+      </div>
+
+      <div class="under">
+        <div class="sizes">
+          <div class="size"><svg class="glyph" width="56" height="56" viewBox="0 0 256 256"><use href="#markD"/></svg><span>56</span></div>
+          <div class="size"><svg class="glyph" width="28" height="28" viewBox="0 0 256 256"><use href="#markD"/></svg><span>28</span></div>
+          <div class="size"><svg class="glyph" width="16" height="16" viewBox="0 0 256 256"><use href="#markD"/></svg><span>16</span></div>
+        </div>
+        <div class="lockup">
+          <svg class="lk-icon" viewBox="0 0 256 256"><use href="#markD"/></svg>
+          <span class="wm">Winova</span>
+          <span class="cn">新窗</span>
+        </div>
+        <div class="docktest">
+          <div class="label">在 Dock 中</div>
+          <div class="dock">
+            <span class="app"><svg><use href="#folder"/></svg></span>
+            <svg class="logo" viewBox="0 0 256 256"><use href="#markD"/></svg>
+            <span class="app"><svg><use href="#globe"/></svg></span>
+            <span class="app"><svg><use href="#play"/></svg></span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="verdict">
+    <span>我偏 A：两个 V 错开，W 还是名字；B 最狠，D 最像 Winova 自己的界面。</span>
+    <span class="type">Bahnschrift SemiBold / 16px 起</span>
+  </footer>
+</div>
+</body>
+</html>

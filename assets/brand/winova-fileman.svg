@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <clipPath id="c-clip"><path d="M 480.00,256.00 L 479.94,311.35 L 479.77,329.86 L 479.49,343.42 L 479.09,354.49 L 478.58,364.01 L 477.95,372.42 L 477.20,380.01 L 476.34,386.93 L 475.36,393.32 L 474.27,399.25 L 473.05,404.79 L 471.72,409.98 L 470.26,414.86 L 468.68,419.46 L 466.97,423.81 L 465.13,427.92 L 463.17,431.82 L 461.07,435.51 L 458.83,439.01 L 456.46,442.33 L 453.94,445.47 L 451.27,448.45 L 448.45,451.27 L 445.47,453.94 L 442.33,456.46 L 439.01,458.83 L 435.51,461.07 L 431.82,463.17 L 427.92,465.13 L 423.81,466.97 L 419.46,468.68 L 414.86,470.26 L 409.98,471.72 L 404.79,473.05 L 399.25,474.27 L 393.32,475.36 L 386.93,476.34 L 380.01,477.20 L 372.42,477.95 L 364.01,478.58 L 354.49,479.09 L 343.42,479.49 L 329.86,479.77 L 311.35,479.94 L 256.00,480.00 L 200.65,479.94 L 182.14,479.77 L 168.58,479.49 L 157.51,479.09 L 147.99,478.58 L 139.58,477.95 L 131.99,477.20 L 125.07,476.34 L 118.68,475.36 L 112.75,474.27 L 107.21,473.05 L 102.02,471.72 L 97.14,470.26 L 92.54,468.68 L 88.19,466.97 L 84.08,465.13 L 80.18,463.17 L 76.49,461.07 L 72.99,458.83 L 69.67,456.46 L 66.53,453.94 L 63.55,451.27 L 60.73,448.45 L 58.06,445.47 L 55.54,442.33 L 53.17,439.01 L 50.93,435.51 L 48.83,431.82 L 46.87,427.92 L 45.03,423.81 L 43.32,419.46 L 41.74,414.86 L 40.28,409.98 L 38.95,404.79 L 37.73,399.25 L 36.64,393.32 L 35.66,386.93 L 34.80,380.01 L 34.05,372.42 L 33.42,364.01 L 32.91,354.49 L 32.51,343.42 L 32.23,329.86 L 32.06,311.35 L 32.00,256.00 L 32.06,200.65 L 32.23,182.14 L 32.51,168.58 L 32.91,157.51 L 33.42,147.99 L 34.05,139.58 L 34.80,131.99 L 35.66,125.07 L 36.64,118.68 L 37.73,112.75 L 38.95,107.21 L 40.28,102.02 L 41.74,97.14 L 43.32,92.54 L 45.03,88.19 L 46.87,84.08 L 48.83,80.18 L 50.93,76.49 L 53.17,72.99 L 55.54,69.67 L 58.06,66.53 L 60.73,63.55 L 63.55,60.73 L 66.53,58.06 L 69.67,55.54 L 72.99,53.17 L 76.49,50.93 L 80.18,48.83 L 84.08,46.87 L 88.19,45.03 L 92.54,43.32 L 97.14,41.74 L 102.02,40.28 L 107.21,38.95 L 112.75,37.73 L 118.68,36.64 L 125.07,35.66 L 131.99,34.80 L 139.58,34.05 L 147.99,33.42 L 157.51,32.91 L 168.58,32.51 L 182.14,32.23 L 200.65,32.06 L 256.00,32.00 L 311.35,32.06 L 329.86,32.23 L 343.42,32.51 L 354.49,32.91 L 364.01,33.42 L 372.42,34.05 L 380.01,34.80 L 386.93,35.66 L 393.32,36.64 L 399.25,37.73 L 404.79,38.95 L 409.98,40.28 L 414.86,41.74 L 419.46,43.32 L 423.81,45.03 L 427.92,46.87 L 431.82,48.83 L 435.51,50.93 L 439.01,53.17 L 442.33,55.54 L 445.47,58.06 L 448.45,60.73 L 451.27,63.55 L 453.94,66.53 L 456.46,69.67 L 458.83,72.99 L 461.07,76.49 L 463.17,80.18 L 465.13,84.08 L 466.97,88.19 L 468.68,92.54 L 470.26,97.14 L 471.72,102.02 L 473.05,107.21 L 474.27,112.75 L 475.36,118.68 L 476.34,125.07 L 477.20,131.99 L 477.95,139.58 L 478.58,147.99 L 479.09,157.51 L 479.49,168.58 L 479.77,182.14 L 479.94,200.65 Z"/></clipPath>
+    <clipPath id="c-glass-clip">
+      <rect x="84" y="210" width="344" height="206" rx="35"/>
+    </clipPath>
+
+    <!-- Cool porcelain-ice squircle base -->
+    <linearGradient id="c-bg" x1="0.12" y1="0" x2="0.88" y2="1">
+      <stop offset="0%" stop-color="#F8FCFF"/>
+      <stop offset="52%" stop-color="#E2EFFC"/>
+      <stop offset="100%" stop-color="#C1DBF8"/>
+    </linearGradient>
+
+    <!-- Back cobalt card -->
+    <linearGradient id="c-layer1" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2272FF"/>
+      <stop offset="55%" stop-color="#1152D4"/>
+      <stop offset="100%" stop-color="#0938A3"/>
+    </linearGradient>
+
+    <!-- Middle luminous cyan-azure card (richer bottom so blurred bleed glows nicely) -->
+    <linearGradient id="c-layer2" x1="0.08" y1="0" x2="0.92" y2="1">
+      <stop offset="0%" stop-color="#5CE0FF"/>
+      <stop offset="48%" stop-color="#1AA0F8"/>
+      <stop offset="100%" stop-color="#0E6CE0"/>
+    </linearGradient>
+
+    <!-- Translucent frosted white acrylic glaze over the blurred backdrop -->
+    <linearGradient id="c-frost-glaze" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.72"/>
+      <stop offset="42%" stop-color="#F2F8FF" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#DDF0FF" stop-opacity="0.70"/>
+    </linearGradient>
+
+    <!-- Top-edge refractive caustic sheen on the glass pane -->
+    <linearGradient id="c-glass-sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.78"/>
+      <stop offset="22%" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="65%" stop-color="#FFFFFF" stop-opacity="0.0"/>
+      <stop offset="100%" stop-color="#A8D8FF" stop-opacity="0.22"/>
+    </linearGradient>
+
+    <!-- Glass perimeter stroke -->
+    <linearGradient id="c-glass-stroke" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#9AC9F8" stop-opacity="0.75"/>
+    </linearGradient>
+
+    <!-- Recessed machined cobalt drawer handle -->
+    <linearGradient id="c-handle" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0B42B8"/>
+      <stop offset="100%" stop-color="#1D7FFF"/>
+    </linearGradient>
+
+    <!-- Outer squircle glass bevel -->
+    <linearGradient id="c-rim" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#87BDF5" stop-opacity="0.68"/>
+    </linearGradient>
+
+    <!-- True Gaussian blur for layers occluded by the frosted front glass -->
+    <filter id="c-backdrop-blur" x="-25%" y="-25%" width="150%" height="150%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="18" edgeMode="duplicate"/>
+    </filter>
+
+    <filter id="c-sh1" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="9" stdDeviation="9" flood-color="#082D70" flood-opacity="0.22"/>
+    </filter>
+    <filter id="c-glass-drop" x="-18%" y="-18%" width="136%" height="145%">
+      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#082864" flood-opacity="0.25"/>
+    </filter>
+    <filter id="c-handle-shadow" x="-20%" y="-40%" width="140%" height="190%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#FFFFFF" flood-opacity="0.75"/>
+    </filter>
+  </defs>
+
+  <g clip-path="url(#c-clip)">
+    <!-- Base squircle background -->
+    <rect x="0" y="0" width="512" height="512" fill="url(#c-bg)"/>
+
+    <!-- Sharp unoccluded portions of back & middle tabs -->
+    <path d="M 116,134 C 116,112 134,96 156,96 L 236,96 C 254,96 264,106 274,120 L 284,132 L 356,132 C 378,132 396,148 396,170 L 396,356 C 396,374 382,388 364,388 L 148,388 C 130,388 116,374 116,356 Z" fill="url(#c-layer1)" filter="url(#c-sh1)"/>
+    <path d="M 100,188 C 100,166 118,150 140,150 L 372,150 C 394,150 412,166 412,188 L 412,354 C 412,374 396,390 376,390 L 136,390 C 116,390 100,374 100,354 Z" fill="url(#c-layer2)" filter="url(#c-sh1)"/>
+    <!-- Crisp specular top highlight on the middle cyan tab -->
+    <line x1="126" y1="153" x2="386" y2="153" stroke="#FFFFFF" stroke-opacity="0.62" stroke-width="2.6" stroke-linecap="round"/>
+
+    <!-- Soft drop shadow cast by the elevated frosted glass drawer onto background -->
+    <rect x="84" y="210" width="344" height="206" rx="35" fill="#E8F3FF" fill-opacity="0.18" filter="url(#c-glass-drop)"/>
+
+    <!-- TRUE FROSTED GLASS DRAWER: clipped backdrop + Gaussian blur + acrylic glaze -->
+    <g clip-path="url(#c-glass-clip)">
+      <!-- Re-composite background + both colored tabs, then Gaussian blur them inside glass bounds -->
+      <g filter="url(#c-backdrop-blur)">
+        <rect x="40" y="160" width="432" height="300" fill="url(#c-bg)"/>
+        <path d="M 116,134 C 116,112 134,96 156,96 L 236,96 C 254,96 264,106 274,120 L 284,132 L 356,132 C 378,132 396,148 396,170 L 396,356 C 396,374 382,388 364,388 L 148,388 C 130,388 116,374 116,356 Z" fill="url(#c-layer1)"/>
+        <path d="M 100,188 C 100,166 118,150 140,150 L 372,150 C 394,150 412,166 412,188 L 412,354 C 412,374 396,390 376,390 L 136,390 C 116,390 100,374 100,354 Z" fill="url(#c-layer2)"/>
+        <!-- Subtle bright inner cyan glow band peeking near upper-middle of glass -->
+        <ellipse cx="256" cy="245" rx="145" ry="44" fill="#63DEFF" opacity="0.55"/>
+      </g>
+
+      <!-- Frosted white translucent acrylic glaze (lets blurred cyan/cobalt glow softly through!) -->
+      <rect x="84" y="210" width="344" height="206" rx="35" fill="url(#c-frost-glaze)"/>
+      <!-- Specular optical sheen across upper edge and lower inner bounce -->
+      <rect x="84" y="210" width="344" height="206" rx="35" fill="url(#c-glass-sheen)"/>
+      <!-- Crisp bright liquid-glass top lip refraction -->
+      <path d="M 116,213 L 396,213" stroke="#FFFFFF" stroke-opacity="0.95" stroke-width="3.2" stroke-linecap="round"/>
+    </g>
+
+    <!-- Frosted glass beveled perimeter rim -->
+    <rect x="85.5" y="211.5" width="341" height="203" rx="33.5"
+          fill="none" stroke="url(#c-glass-stroke)" stroke-width="3"/>
+
+    <!-- Recessed metallic drawer index pull pill -->
+    <g filter="url(#c-handle-shadow)">
+      <rect x="196" y="299" width="120" height="24" rx="12" fill="url(#c-handle)" opacity="0.94"/>
+      <rect x="200" y="302" width="112" height="5.5" rx="2.75" fill="#FFFFFF" opacity="0.36"/>
+    </g>
+    <!-- Subtle tactile micro-dots -->
+    <circle cx="150" cy="311" r="4.8" fill="#467EC2" opacity="0.40"/>
+    <circle cx="362" cy="311" r="4.8" fill="#467EC2" opacity="0.40"/>
+
+    <!-- Outer squircle inner rim highlight -->
+    <path d="M 477.00,256.00 L 476.94,310.61 L 476.78,328.87 L 476.49,342.25 L 476.10,353.17 L 475.59,362.56 L 474.97,370.86 L 474.24,378.35 L 473.39,385.18 L 472.43,391.48 L 471.35,397.33 L 470.15,402.80 L 468.83,407.92 L 467.39,412.73 L 465.83,417.27 L 464.14,421.56 L 462.33,425.62 L 460.39,429.46 L 458.32,433.11 L 456.12,436.56 L 453.77,439.83 L 451.29,442.93 L 448.66,445.87 L 445.87,448.66 L 442.93,451.29 L 439.83,453.77 L 436.56,456.12 L 433.11,458.32 L 429.46,460.39 L 425.62,462.33 L 421.56,464.14 L 417.27,465.83 L 412.73,467.39 L 407.92,468.83 L 402.80,470.15 L 397.33,471.35 L 391.48,472.43 L 385.18,473.39 L 378.35,474.24 L 370.86,474.97 L 362.56,475.59 L 353.17,476.10 L 342.25,476.49 L 328.87,476.78 L 310.61,476.94 L 256.00,477.00 L 201.39,476.94 L 183.13,476.78 L 169.75,476.49 L 158.83,476.10 L 149.44,475.59 L 141.14,474.97 L 133.65,474.24 L 126.82,473.39 L 120.52,472.43 L 114.67,471.35 L 109.20,470.15 L 104.08,468.83 L 99.27,467.39 L 94.73,465.83 L 90.44,464.14 L 86.38,462.33 L 82.54,460.39 L 78.89,458.32 L 75.44,456.12 L 72.17,453.77 L 69.07,451.29 L 66.13,448.66 L 63.34,445.87 L 60.71,442.93 L 58.23,439.83 L 55.88,436.56 L 53.68,433.11 L 51.61,429.46 L 49.67,425.62 L 47.86,421.56 L 46.17,417.27 L 44.61,412.73 L 43.17,407.92 L 41.85,402.80 L 40.65,397.33 L 39.57,391.48 L 38.61,385.18 L 37.76,378.35 L 37.03,370.86 L 36.41,362.56 L 35.90,353.17 L 35.51,342.25 L 35.22,328.87 L 35.06,310.61 L 35.00,256.00 L 35.06,201.39 L 35.22,183.13 L 35.51,169.75 L 35.90,158.83 L 36.41,149.44 L 37.03,141.14 L 37.76,133.65 L 38.61,126.82 L 39.57,120.52 L 40.65,114.67 L 41.85,109.20 L 43.17,104.08 L 44.61,99.27 L 46.17,94.73 L 47.86,90.44 L 49.67,86.38 L 51.61,82.54 L 53.68,78.89 L 55.88,75.44 L 58.23,72.17 L 60.71,69.07 L 63.34,66.13 L 66.13,63.34 L 69.07,60.71 L 72.17,58.23 L 75.44,55.88 L 78.89,53.68 L 82.54,51.61 L 86.38,49.67 L 90.44,47.86 L 94.73,46.17 L 99.27,44.61 L 104.08,43.17 L 109.20,41.85 L 114.67,40.65 L 120.52,39.57 L 126.82,38.61 L 133.65,37.76 L 141.14,37.03 L 149.44,36.41 L 158.83,35.90 L 169.75,35.51 L 183.13,35.22 L 201.39,35.06 L 256.00,35.00 L 310.61,35.06 L 328.87,35.22 L 342.25,35.51 L 353.17,35.90 L 362.56,36.41 L 370.86,37.03 L 378.35,37.76 L 385.18,38.61 L 391.48,39.57 L 397.33,40.65 L 402.80,41.85 L 407.92,43.17 L 412.73,44.61 L 417.27,46.17 L 421.56,47.86 L 425.62,49.67 L 429.46,51.61 L 433.11,53.68 L 436.56,55.88 L 439.83,58.23 L 442.93,60.71 L 445.87,63.34 L 448.66,66.13 L 451.29,69.07 L 453.77,72.17 L 456.12,75.44 L 458.32,78.89 L 460.39,82.54 L 462.33,86.38 L 464.14,90.44 L 465.83,94.73 L 467.39,99.27 L 468.83,104.08 L 470.15,109.20 L 471.35,114.67 L 472.43,120.52 L 473.39,126.82 L 474.24,133.65 L 474.97,141.14 L 475.59,149.44 L 476.10,158.83 L 476.49,169.75 L 476.78,183.13 L 476.94,201.39 Z" fill="none" stroke="url(#c-rim)" stroke-width="5"/>
+  </g>
+</svg>

@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Winova · 控制中心 v4（按 macOS 26 实拍结构）</title>
+<style>
+  :root{
+    --page:#F2F3F5; --txt:#15181D; --txt2:#5F6773; --txt3:#8A929C;
+    --accent:#2F6FB3; --accent-dk:#5B9EE0;
+    --glass-l:rgba(246,246,248,.66); --glass-d:rgba(28,30,34,.74);
+    --mod-l:rgba(116,116,128,.21); --mod-d:rgba(255,255,255,.085);
+    --ink-l:#15181D; --ink-d:#EDEFF2;
+    --sub-l:#5C646E; --sub-d:#A6ADB6;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;padding:44px 48px 96px;background:var(--page);color:var(--txt);
+    font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
+    -webkit-font-smoothing:antialiased}
+  h1{font-size:19px;font-weight:600;margin:0 0 8px;letter-spacing:-.01em}
+  h2{font-size:14px;font-weight:600;margin:52px 0 4px;padding-top:26px;border-top:1px solid #E0E4E9}
+  h2 span{font-weight:400;color:var(--txt3);font-size:12.5px;margin-left:8px}
+  .lede{font-size:13px;color:var(--txt2);margin:0 0 26px;line-height:1.75;max-width:900px}
+  .lede b{color:var(--txt);font-weight:600}
+  .cap{font-size:12px;color:var(--txt3);margin:11px 0 0;line-height:1.7;max-width:392px}
+  .cap b{color:var(--txt2);font-weight:600}
+  .duo{display:flex;gap:46px;flex-wrap:wrap;align-items:flex-start}
+  .lab{font-size:12px;color:var(--txt3);margin-bottom:9px}
+  .lab b{color:var(--txt);font-weight:600;font-size:12.5px}
+  .stage{width:398px;height:530px;border-radius:14px;display:flex;align-items:center;justify-content:center;
+    box-shadow:0 14px 36px rgba(15,23,35,.16),0 0 0 1px rgba(15,23,35,.06);
+    background:linear-gradient(155deg,#93A9B6,#43596B)}
+  .stage.dk{background:linear-gradient(155deg,#2B3742,#101820)}
+
+  /* ---------- 面板 ---------- */
+  .cc{width:322px;padding:12px;border-radius:30px;
+    background:var(--glass-l);backdrop-filter:blur(38px) saturate(170%);-webkit-backdrop-filter:blur(38px) saturate(170%);
+    box-shadow:0 28px 64px rgba(10,18,28,.28),0 0 0 .5px rgba(255,255,255,.60) inset,0 0 0 .5px rgba(10,18,28,.13);
+    color:var(--ink-l);user-select:none}
+  .cc.dark{background:var(--glass-d);color:var(--ink-d);
+    box-shadow:0 28px 64px rgba(0,0,0,.46),0 0 0 .5px rgba(255,255,255,.10) inset,0 0 0 .5px rgba(0,0,0,.4)}
+
+  .mod{background:var(--mod-l);position:relative;box-shadow:0 0 0 .5px rgba(255,255,255,.45) inset}
+  .cc.dark .mod{background:var(--mod-d);box-shadow:0 0 0 .5px rgba(255,255,255,.06) inset}
+  .r{display:flex;gap:10px}
+  .r.media-row{height:130px}
+  .r.tall-row{height:52px;margin-top:10px}
+  .col{width:144px;display:flex;flex-direction:column;gap:10px}
+
+  /* Wi-Fi（宽胶囊：白圆底 + 两行字） */
+  .wifi{height:62px;border-radius:22px;display:flex;align-items:center;gap:10px;padding:0 12px;cursor:pointer}
+  .wifi:hover{background:rgba(120,120,128,.22)}
+  .cc.dark .wifi:hover{background:rgba(255,255,255,.12)}
+  .dot{width:32px;height:32px;border-radius:50%;flex:0 0 auto;display:flex;align-items:center;justify-content:center;
+    background:#fff;color:var(--accent);box-shadow:0 1px 3px rgba(10,18,28,.16)}
+  .cc.dark .dot{background:rgba(255,255,255,.94);color:var(--accent-dk);box-shadow:none}
+  .dot svg{width:17px;height:17px;display:block}
+  .dot.off{background:rgba(21,24,29,.10);color:#39414B;box-shadow:none}
+  .cc.dark .dot.off{background:rgba(255,255,255,.14);color:#DEE2E7}
+  .two{display:flex;flex-direction:column;gap:1px;min-width:0}
+  .two b{font-size:11.5px;font-weight:600;letter-spacing:-.005em}
+  .two i{font-size:10.5px;font-style:normal;color:var(--sub-l);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .cc.dark .two i{color:var(--sub-d)}
+
+  /* 媒体块（右列整高） */
+  .media{flex:1;border-radius:22px;padding:11px;display:flex;flex-direction:column;cursor:pointer}
+  .cover{width:46px;height:46px;border-radius:13px;display:flex;align-items:center;justify-content:center;
+    background:linear-gradient(145deg,#67879E,#33495B);color:#E8EFF4;box-shadow:0 3px 10px rgba(10,18,28,.22)}
+  .cover svg{width:19px;height:19px;opacity:.95}
+  .media .now{margin-top:auto;font-size:11px;font-weight:600;letter-spacing:.01em}
+  .media .trackline{font-size:9.5px;color:var(--sub-l);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .cc.dark .media .trackline{color:var(--sub-d)}
+  .ctl{display:flex;align-items:center;justify-content:space-between;margin-top:9px;padding:0 3px;color:#2E363F}
+  .cc.dark .ctl{color:#E4E8EC}
+  .ctl button{all:unset;cursor:pointer;display:flex;align-items:center;justify-content:center;width:26px;height:22px;border-radius:6px}
+  .ctl button:hover{background:rgba(21,24,29,.08)}
+  .cc.dark .ctl button:hover{background:rgba(255,255,255,.10)}
+  .ctl svg{width:15px;height:15px;display:block}
+  .ctl .play svg{width:19px;height:19px}
+
+  /* 两个大圆钮 */
+  .rounds{display:flex;gap:28px}
+  .round{width:58px;height:58px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+    background:rgba(116,116,128,.16);box-shadow:0 0 0 .5px rgba(255,255,255,.45) inset;cursor:pointer;
+    color:#39414B;transition:background .14s ease,color .14s ease}
+  .cc.dark .round{background:rgba(255,255,255,.085);box-shadow:0 0 0 .5px rgba(255,255,255,.06) inset;color:#DEE2E7}
+  .round svg{width:24px;height:24px;display:block}
+  .round.on{background:#fff;color:var(--accent);box-shadow:0 1px 4px rgba(10,18,28,.14)}
+  .cc.dark .round.on{background:rgba(255,255,255,.94);color:var(--accent-dk);box-shadow:none}
+
+  /* 专注胶囊 + 两个方钮 */
+  .focus{width:144px;height:52px;border-radius:26px;display:flex;align-items:center;gap:9px;padding:0 12px;cursor:pointer}
+  .focus:hover{background:rgba(120,120,128,.22)}
+  .cc.dark .focus:hover{background:rgba(255,255,255,.12)}
+  .focus .plate{width:30px;height:30px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+    background:rgba(255,255,255,.55);color:#39414B;flex:0 0 auto;box-shadow:0 0 0 .5px rgba(255,255,255,.6) inset}
+  .cc.dark .focus .plate{background:rgba(255,255,255,.15);color:#DEE2E7;box-shadow:none}
+  .focus .plate svg{width:16px;height:16px;display:block}
+  .focus b{font-size:11.5px;font-weight:600;white-space:nowrap}
+  .focus.on{background:rgba(47,111,179,.16);box-shadow:0 0 0 .5px rgba(47,111,179,.45) inset}
+  .cc.dark .focus.on{background:rgba(91,158,224,.18);box-shadow:0 0 0 .5px rgba(91,158,224,.45) inset}
+  .focus.on .plate{background:#fff;color:var(--accent)}
+  .cc.dark .focus.on .plate{background:rgba(255,255,255,.92);color:var(--accent-dk)}
+  .focus.on b{color:var(--accent)}
+  .cc.dark .focus.on b{color:var(--accent-dk)}
+
+  .pair{width:144px;display:flex;gap:10px}
+  .sq{width:67px;height:52px;border-radius:20px;display:flex;align-items:center;justify-content:center;
+    background:rgba(116,116,128,.16);box-shadow:0 0 0 .5px rgba(255,255,255,.45) inset;cursor:pointer;color:#39414B}
+  .cc.dark .sq{background:rgba(255,255,255,.085);box-shadow:0 0 0 .5px rgba(255,255,255,.06) inset;color:#DEE2E7}
+  .sq:hover{background:rgba(120,120,128,.24)}
+  .cc.dark .sq:hover{background:rgba(255,255,255,.13)}
+  .sq svg{width:21px;height:21px;display:block}
+  .sq.on{background:#fff;color:var(--accent);box-shadow:0 1px 4px rgba(10,18,28,.14)}
+  .cc.dark .sq.on{background:rgba(255,255,255,.94);color:var(--accent-dk);box-shadow:none}
+
+  /* 滑条（整宽：标签在上、轨道在下） */
+  .slider{height:64px;border-radius:22px;padding:9px 14px 8px;display:flex;flex-direction:column;gap:3px}
+  .slider .name{font-size:10.5px;font-weight:600;letter-spacing:.01em;color:var(--sub-l)}
+  .cc.dark .slider .name{color:var(--sub-d)}
+  .slider .row{display:flex;align-items:center;gap:8px;margin-top:auto}
+  .slider .row>svg{width:13px;height:13px;flex:0 0 auto;opacity:.75}
+  .track{position:relative;flex:1 1 auto;height:18px;display:flex;align-items:center;cursor:pointer;touch-action:none}
+  .track .rail{position:absolute;left:0;right:0;height:6px;border-radius:3px;background:rgba(21,24,29,.16)}
+  .cc.dark .track .rail{background:rgba(255,255,255,.22)}
+  .track .fill{position:absolute;left:0;height:6px;border-radius:3px;background:rgba(255,255,255,.96);
+    box-shadow:0 0 0 .5px rgba(21,24,29,.08)}
+  .cc.dark .track .fill{background:rgba(255,255,255,.86);box-shadow:none}
+  .track .knob{position:absolute;width:26px;height:15px;border-radius:8px;background:#fff;
+    box-shadow:0 1px 4px rgba(0,0,0,.30);transform:translateX(-50%)}
+  .out{width:25px;height:25px;border-radius:50%;flex:0 0 auto;display:flex;align-items:center;justify-content:center;
+    background:rgba(21,24,29,.09);color:#39414B}
+  .cc.dark .out{background:rgba(255,255,255,.13);color:#DEE2E7}
+  .out svg{width:14px;height:14px;display:block}
+
+  /* 底部四圆 */
+  .quad4{display:flex;justify-content:space-between;margin-top:14px}
+  .quad4 .round{width:58px;height:58px;background:rgba(255,255,255,.42);box-shadow:0 0 0 .5px rgba(255,255,255,.62) inset}
+  .cc.dark .quad4 .round{background:rgba(255,255,255,.11);box-shadow:0 0 0 .5px rgba(255,255,255,.08) inset}
+  .quad4 .round.on{background:#fff}
+  .quad4 .round svg{width:22px;height:22px}
+
+  .edit{width:112px;height:26px;margin:12px auto 0;border-radius:13px;display:flex;align-items:center;justify-content:center;
+    font-size:10.5px;font-weight:600;letter-spacing:.01em;background:rgba(116,116,128,.20);cursor:pointer}
+  .cc.dark .edit{background:rgba(255,255,255,.12)}
+  .edit:hover{background:rgba(120,120,128,.30)}
+  .cc.dark .edit:hover{background:rgba(255,255,255,.18)}
+
+  /* 展开态：网络列表作为整宽一条插进来 */
+  .netlist{width:298px;height:96px;border-radius:22px;margin-top:10px;padding:5px 6px;background:var(--mod-l);
+    box-shadow:0 0 0 .5px rgba(255,255,255,.45) inset}
+  .cc.dark .netlist{background:var(--mod-d);box-shadow:0 0 0 .5px rgba(255,255,255,.06) inset}
+  .netrow{display:flex;align-items:center;gap:8px;height:28px;padding:0 9px;border-radius:10px;font-size:11.5px}
+  .netrow:hover{background:rgba(21,24,29,.05)}
+  .cc.dark .netrow:hover{background:rgba(255,255,255,.06)}
+  .netrow.on{font-weight:600}
+  .netrow svg{width:14px;height:14px;flex:0 0 auto;color:var(--sub-l)}
+  .cc.dark .netrow svg{color:var(--sub-d)}
+  .netrow .ck{margin-left:auto;color:var(--accent)}
+  .cc.dark .netrow .ck{color:var(--accent-dk)}
+
+  table.memo{max-width:920px;border-collapse:collapse;font-size:12.5px;margin:10px 0 0}
+  table.memo td{padding:9px 18px 9px 0;border-bottom:1px solid #E3E6EB;vertical-align:top;color:var(--txt2);line-height:1.62}
+  table.memo td:first-child{color:var(--txt);font-weight:600;width:104px;white-space:nowrap}
+  code{font:11.5px/1.5 "Cascadia Mono",Consolas,monospace;background:#E8EBEF;padding:1px 5px;border-radius:4px;color:#3B444F}
+</style>
+</head>
+<body>
+
+<h1>控制中心 v4 · 按 macOS 26 实拍结构重排</h1>
+<p class="lede">
+v3 把一切都塞进了同一个 4 列方格，所以看着像 Windows 快速设置。你给的实拍图里，macOS 根本不用统一网格：
+<b>宽胶囊、两个大圆、一条专注胶囊加两个方钮、两条整宽滑条、四个圆、一个 Edit Controls</b>，
+形状本身就在表达层级。<br>
+这版只改结构，宽度仍是 322。视觉沿用项目玻璃体系（不复制 macOS 的壁纸染色），
+测量自实拍图的列宽 113 : 间隙 10 : 113，等比放大到内容宽 298 → <b>144 / 10 / 144</b>。
+</p>
+
+<h2>01 · 静态<span>面板 322 × 478，浅色与深色</span></h2>
+<div class="duo">
+  <div>
+    <div class="lab"><b>浅色</b>　322 × 478</div>
+    <div class="stage">
+      <div class="cc" id="ccL"></div>
+    </div>
+    <p class="cap">行高：Wi-Fi 62 / 圆钮 58 / 专注 52 / 滑条 64 / 底圆 58。间隙 10，两条滑条之间 10，滑条与底圆之间 14。</p>
+  </div>
+  <div>
+    <div class="lab"><b>深色</b>　322 × 478</div>
+    <div class="stage dk">
+      <div class="cc dark" id="ccD"></div>
+    </div>
+    <p class="cap">深色下白圆底降到 94% 不透明：实拍图里那些圆钮在深壁纸上仍是近白，不是半透明灰。</p>
+  </div>
+</div>
+
+<h2>02 · 展开 Wi-Fi<span>列表整宽插一条，其余模块整体下移</span></h2>
+<div class="duo">
+  <div>
+    <div class="lab"><b>深色 · 展开</b>　322 × 580</div>
+    <div class="stage dk" style="height:636px">
+      <div class="cc dark" id="ccOpen"></div>
+    </div>
+    <p class="cap">macOS 是覆盖式重排，不是弹子面板。这里让列表占一整条 96 高、三行 28，插在专注行下面，面板长高 102。</p>
+  </div>
+</div>
+
+<h2>03 · 规格</h2>
+<table class="memo">
+  <tr><td>网格</td><td>两列等宽 144 + 间隙 10 = 298（面板 322 − 左右 12）。不再用 4 列方格。</td></tr>
+  <tr><td>形状</td><td>Wi-Fi 与媒体 22 圆角；专注、底部圆、Edit 是全圆；滑条 22；方钮 20；大圆 58。</td></tr>
+  <tr><td>开关</td><td>不做滑块开关。圆钮 = 白底 + 强调色图标表示开，半透明底 + 墨色图标表示关。</td></tr>
+  <tr><td>滑条</td><td>标签在左上角，轨道在下方，左右各一枚端点图标；填充与滑块都是白色，不显示数字。</td></tr>
+  <tr><td>媒体</td><td>右列整高 130：封面 46 在顶，标题贴底，三个控件横排。跨过 Wi-Fi + 圆钮两行。</td></tr>
+  <tr><td>降级</td><td>无媒体 → 右列只剩两个方钮，Wi-Fi 独占上行、两个圆钮留空；无亮度 → 显示器整条消失，高 400。</td></tr>
+</table>
+
+<h2>04 · 每个位置在 Windows 上落到什么</h2>
+<table class="memo">
+  <tr><td>Wi-Fi</td><td>WinRT <code>Windows.Devices.Radios</code> + <code>NetworkInformation</code> 读 SSID。</td></tr>
+  <tr><td>蓝牙 / 就近共享</td><td>Radio 状态；就近共享读 <code>HKCU\…\CDP\UserPreference</code>（<code>NearShareChannelUserAuthzPolicy</code>）。</td></tr>
+  <tr><td>专注模式</td><td>写 <code>NOC_GLOBAL_SETTING_TOASTS_ENABLED</code> 抑制横幅，读完状态回填。没有公开 Focus API，这是唯一不会假响应的做法。</td></tr>
+  <tr><td>两个方钮</td><td>屏幕镜像 → <code>DisplaySwitch.exe</code>；任务视图 → <code>Win+Tab</code>。</td></tr>
+  <tr><td>显示器 / 声音</td><td>WMI <code>WmiMonitorBrightnessMethods</code>（台机无此项则整条消失）；音量走既有 HUD 的 Core Audio。</td></tr>
+  <tr><td>底部四圆</td><td>深色模式（注册表 + <code>WM_SETTINGCHANGE</code>）、计算器、计时器、截图（<code>Win+Shift+S</code>）。</td></tr>
+  <tr><td>Edit Controls</td><td>打开本项目设置面板的「控制中心」页，决定哪些模块显示。</td></tr>
+</table>
+
+<script>
+const I = {
+  wifi:'<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M2 6.2a12 12 0 0 1 16 0M4.8 9.4a8 8 0 0 1 10.4 0M7.6 12.6a4 4 0 0 1 4.8 0"/><circle cx="10" cy="15.8" r="1.15" fill="currentColor" stroke="none"/></svg>',
+  bt:'<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M10 2.4v15.2M10 2.4 13.9 6 6.1 13M10 17.6 13.9 14 6.1 7"/></svg>',
+  share:'<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10" cy="10" r="1.9"/><path d="M10 3.4a6.6 6.6 0 0 1 6.6 6.6M10 16.6A6.6 6.6 0 0 1 3.4 10"/><path d="M10 6.2a3.8 3.8 0 0 1 3.8 3.8M10 13.8A3.8 3.8 0 0 1 6.2 10"/></svg>',
+  moon:'<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13.6 3.2a7 7 0 1 0 3.2 11.9A7.1 7.1 0 0 1 13.6 3.2z"/></svg>',
+  mirror:'<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="6.2" y="5" width="11.2" height="8" rx="1.6"/><path d="M3 7.6v4.6c0 .7.6 1.3 1.3 1.3h1.9"/></svg>',
+  task:'<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3.4" y="3.6" width="8" height="8" rx="1.8"/><path d="M6.8 16.4h8.2a1.6 1.6 0 0 0 1.6-1.6V6.8"/></svg>',
+  sunS:'<svg viewBox="0 0 20 20" fill="currentColor"><circle cx="10" cy="10" r="3.2"/><path d="M10 2.2v1.6M10 16.2v1.6M2.2 10h1.6M16.2 10h1.6M4.5 4.5l1.1 1.1M14.4 14.4l1.1 1.1M15.5 4.5l-1.1 1.1M5.6 14.4l-1.1 1.1" stroke="currentColor" stroke-width="1.3"/></svg>',
+  sunL:'<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="10" cy="10" r="3.6"/><path d="M10 2.4v1.5M10 16.1v1.5M2.4 10h1.5M16.1 10h1.5M4.6 4.6l1.1 1.1M14.3 14.3l1.1 1.1M15.4 4.6l-1.1 1.1M5.7 14.3l-1.1 1.1"/></svg>',
+  vol:'<svg viewBox="0 0 20 20" fill="currentColor"><path d="M3.2 7.6h2.6L9.6 4.2v11.6L5.8 12.4H3.2z"/><path d="M12.4 7.4a3.4 3.4 0 0 1 0 5.2M14.6 5.2a6.4 6.4 0 0 1 0 9.6" stroke="currentColor" fill="none" stroke-width="1.5"/></svg>',
+  speaker:'<svg viewBox="0 0 20 20" fill="currentColor"><path d="M3.4 7.6h2.5L9.4 4.3v11.4L5.9 12.4H3.4z"/></svg>',
+  mute:'<svg viewBox="0 0 20 20" fill="currentColor"><path d="M3.4 7.6h2.5L9.4 4.3v11.4L5.9 12.4H3.4z"/><path d="M12 7.6l4.4 4.8M16.4 7.6L12 12.4" stroke="currentColor" stroke-width="1.6" fill="none"/></svg>',
+  note:'<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M7.4 14.4V5.8l7-1.6v8.4"/><circle cx="5.6" cy="14.6" r="1.7"/><circle cx="12.6" cy="12.8" r="1.7"/></svg>',
+  prev:'<svg viewBox="0 0 20 20" fill="currentColor"><path d="M15.2 4.6v10.8L7.6 10z"/><rect x="4.9" y="4.6" width="1.6" height="10.8" rx=".6"/></svg>',
+  play:'<svg viewBox="0 0 20 20" fill="currentColor"><path d="M6 3.9l9.2 6.1L6 16.1z"/></svg>',
+  next:'<svg viewBox="0 0 20 20" fill="currentColor"><path d="M4.8 4.6v10.8L12.4 10z"/><rect x="13.5" y="4.6" width="1.6" height="10.8" rx=".6"/></svg>',
+  half:'<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10" cy="10" r="6.4"/><path d="M10 3.6a6.4 6.4 0 0 1 0 12.8z" fill="currentColor" stroke="none"/></svg>',
+  calc:'<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4.4" y="2.8" width="11.2" height="14.4" rx="2.2"/><path d="M7.2 6.4h5.6"/><path d="M7.4 10.4h1.2M11.4 10.4h1.2M7.4 13.6h1.2M11.4 13.6h1.2"/></svg>',
+  timer:'<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="11.4" r="6"/><path d="M10 8.2v3.2l2 1.4M8 2.8h4"/></svg>',
+  shot:'<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.4 7.2V5.4c0-1.1.9-2 2-2h1.8M12.8 3.4h1.8c1.1 0 2 .9 2 2v1.8M16.6 12.8v1.8c0 1.1-.9 2-2 2h-1.8M7.2 16.6H5.4c-1.1 0-2-.9-2-2v-1.8"/><circle cx="10" cy="10" r="2.6"/></svg>'
+};
+
+function panel(open){
+  const net = `
+    <div class="netlist">
+      <div class="netrow on">${I.wifi}Muelle 5G<span class="ck"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2"><path d="M4.6 10.4l3.4 3.4 7.4-7.4"/></svg></span></div>
+      <div class="netrow">${I.wifi}Muelle-5G-7F</div>
+      <div class="netrow">${I.wifi}CMCC-Office</div>
+    </div>`;
+  return `
+  <div class="r media-row">
+    <div class="col">
+      <div class="mod wifi">
+        <span class="dot">${I.wifi}</span>
+        <span class="two"><b>Wi-Fi</b><i>Muelle 5G</i></span>
+      </div>
+      <div class="rounds">
+        <div class="round on" data-t="bt">${I.bt}</div>
+        <div class="round" data-t="share">${I.share}</div>
+      </div>
+    </div>
+    <div class="mod media">
+      <div class="cover">${I.note}</div>
+      <div class="now">夜航西飞</div>
+      <div class="trackline">Muelle · 三分之一个夏天</div>
+      <div class="ctl">
+        <button>${I.prev}</button>
+        <button class="play">${I.play}</button>
+        <button>${I.next}</button>
+      </div>
+    </div>
+  </div>
+  <div class="r tall-row">
+    <div class="mod focus" data-t="focus">
+      <span class="plate">${I.moon}</span><b>专注模式</b>
+    </div>
+    <div class="pair">
+      <div class="mod sq" data-t="mirror">${I.mirror}</div>
+      <div class="mod sq" data-t="task">${I.task}</div>
+    </div>
+  </div>
+  ${open ? net : ""}
+  <div class="mod slider" style="margin-top:${open?10:14}px">
+    <span class="name">显示器</span>
+    <div class="row">
+      ${I.sunS}
+      <div class="track" data-v="66"><div class="rail"></div><div class="fill"></div><div class="knob"></div></div>
+      ${I.sunL}
+    </div>
+  </div>
+  <div class="mod slider" style="margin-top:10px">
+    <span class="name">声音</span>
+    <div class="row">
+      ${I.speaker}
+      <div class="track" data-v="58"><div class="rail"></div><div class="fill"></div><div class="knob"></div></div>
+      <span class="out">${I.vol}</span>
+    </div>
+  </div>
+  <div class="quad4">
+    <div class="round on" data-t="dark">${I.half}</div>
+    <div class="round" data-t="calc">${I.calc}</div>
+    <div class="round" data-t="timer">${I.timer}</div>
+    <div class="round" data-t="shot">${I.shot}</div>
+  </div>
+  <div class="edit">Edit Controls</div>`;
+}
+
+function paint(el, open){
+  el.innerHTML = panel(open);
+  el.querySelectorAll(".track").forEach(t=>{
+    const v = +t.dataset.v, f = t.querySelector(".fill"), k = t.querySelector(".knob");
+    f.style.width = v + "%"; k.style.left = v + "%";
+    const set = (ev)=>{
+      const r = t.getBoundingClientRect();
+      const p = Math.max(0, Math.min(100, (ev.clientX - r.left) / r.width * 100));
+      f.style.width = p + "%"; k.style.left = p + "%";
+    };
+    t.addEventListener("pointerdown", e=>{ t.setPointerCapture(e.pointerId); set(e); t._drag=true; });
+    t.addEventListener("pointermove", e=>{ if(t._drag) set(e); });
+    t.addEventListener("pointerup", ()=> t._drag=false);
+  });
+  el.querySelectorAll("[data-t]").forEach(n=>{
+    n.addEventListener("click", ()=> n.classList.toggle("on"));
+  });
+}
+
+paint(document.getElementById("ccL"), false);
+paint(document.getElementById("ccD"), false);
+paint(document.getElementById("ccOpen"), true);
+</script>
+</body>
+</html>

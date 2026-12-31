@@ -1,0 +1,9 @@
+[package]
+name = "shell-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+shell-core = { workspace = true }
+shell-anim = { workspace = true }

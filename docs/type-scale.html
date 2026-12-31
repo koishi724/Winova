@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Winova 字号表 · 2026-12-05</title>
+<style>
+  :root {
+    --bg: #f7f7f8;
+    --card: #ffffff;
+    --ink: #17171a;
+    --sub: #6b6b73;
+    --line: #e4e4e8;
+    --accent: #2f6df6;
+    --warn: #b4690e;
+    --warn-bg: #fdf5e7;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 40px 24px 80px;
+    background: var(--bg); color: var(--ink);
+    font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 14px; line-height: 1.6;
+  }
+  main { max-width: 920px; margin: 0 auto; }
+  h1 { font-size: 24px; font-weight: 600; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .meta { color: var(--sub); font-size: 13px; margin-bottom: 32px; }
+  h2 { font-size: 16px; font-weight: 600; margin: 40px 0 12px; }
+  h2:first-of-type { margin-top: 0; }
+  p { margin: 8px 0; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px; margin: 14px 0; }
+  .verdict { border-left: 3px solid var(--accent); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; font-size: 12px; color: var(--sub); border-bottom: 1px solid var(--line); }
+  tr:last-child td { border-bottom: none; }
+  code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; background: #f0f0f3; padding: 1px 5px; border-radius: 4px; }
+  .tier { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; color: var(--sub); }
+  .sample { white-space: nowrap; }
+  .num { font-variant-numeric: tabular-nums; color: var(--sub); }
+  .flag { background: var(--warn-bg); }
+  .flag td:first-child { box-shadow: inset 2px 0 0 var(--warn); }
+  .delta { color: var(--warn); font-weight: 600; }
+  .ok { color: #357a38; }
+  .muted { color: var(--sub); }
+  .row { display: flex; gap: 24px; flex-wrap: wrap; }
+  .col { flex: 1 1 240px; }
+  .note { font-size: 12px; color: var(--sub); }
+  ul { margin: 8px 0; padding-left: 20px; }
+  li { margin: 4px 0; }
+  .ver { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: #eef2fe; color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Winova 字号表</h1>
+  <div class="meta">2026-12-05 · 待你拍板 · 现状快照，未改任何代码</div>
+
+  <div class="card verdict">
+    <p><strong>一句话：现在仓库里有四套字号世界，107 处调用点、21 个不同值。</strong>
+    最小 9.5，最大 46（搜索预览的大字），同一个语义在不同的面板用不同的值——最典型的是"应用图标名"：桌面图标 13.0，Launchpad 12.5。
+    建议收成 <strong>7 档 + 1 个保留档</strong>，锚点全部落在已有官方阶梯（11 / 13.5）上，改动 60 处是 0.5 px 级（亚像素），只有 5 处差 1 px 需要你点头。</p>
+  </div>
+
+  <h2>一、现状：四套并行的字号世界</h2>
+  <div class="card">
+    <table>
+      <tr><th style="width:180px">来源</th><th>值</th><th>谁在用</th></tr>
+      <tr>
+        <td><code>muelle_ui::TypeScale::system()</code><br><span class="note">唯一的"官方阶梯"</span></td>
+        <td>caption <b>11.0</b> · body <b>13.5</b> · title 15.0 · header 20.0</td>
+        <td>寻访（fileman）、列表绘制、<code>muelle_ui</code> 菜单绘制</td>
+      </tr>
+      <tr>
+        <td>dock 各面板手写</td>
+        <td><span class="delta">9.5 / 10.0 / 10.5 / 11.0 / 11.5 / 11.6 / 12.0 / 12.5 / 12.8 / 13.0 / 14.0 / 14.2 / 15.0 / 16.0 / 16.5 / 19.0 / 20.0 / 22.0 / 26.0 / 38.0 / 46.0</span></td>
+        <td>控制中心、HUD、网络、通知、搜索、菜单栏、设置、Launchpad、桌面菜单</td>
+      </tr>
+      <tr>
+        <td>同名常量不同值</td>
+        <td><code>LABEL_FONT</code> = <b>13.0</b>（desktop_shell）<br><code>LABEL_FONT</code> = <b>12.5</b>（launchpad）</td>
+        <td>两处都是"应用图标名"，差 0.5 px，视觉上看不出来但改一处另一处不动</td>
+      </tr>
+      <tr>
+        <td>小组件</td>
+        <td>卡边长 × 0.045 ~ 0.094（比例，非像素）</td>
+        <td>时钟/日历/占用/音乐/天气。这套是对的，<strong>不建议动</strong>——组件会随卡缩放</td>
+      </tr>
+    </table>
+    <p class="note">统计口径：脚本抽取 <code>apps/dock</code> 全部 <code>text_brush*</code> / <code>text_width</code> 调用 93 处，加菜单栏 10 处手写 <code>add_panel_text</code> / <code>add_text</code>、桌面图标 4 处（走 <code>shell::LABEL_FONT</code>），共 107 处。档位表的处数只算脚本那 93 处。</p>
+  </div>
+
+  <h2>二、提案：7 档 + 1 保留档</h2>
+  <div class="card">
+    <table>
+      <tr>
+        <th style="width:78px">档位</th><th style="width:54px">px</th><th>语义</th>
+        <th>吸收现有</th><th style="width:44px">处数*</th><th style="width:250px">样张（1:1 实际尺寸）</th>
+      </tr>
+      <tr>
+        <td class="tier">micro</td><td class="num">10.5</td><td>时间戳、来源、极次要说明</td>
+        <td class="muted">9.5 · 10.0 · 10.5</td><td class="num">10</td>
+        <td class="sample" style="font-size:10.5px">刚刚 · 2 分钟前 · 已连接但无法访问 Internet</td>
+      </tr>
+      <tr>
+        <td class="tier">caption</td><td class="num">11.0</td><td>次要标签、状态行、副标题 <span class="ver">= 官方 caption</span></td>
+        <td class="muted">11.0 · 11.5 · 11.6</td><td class="num">25</td>
+        <td class="sample" style="font-size:11px">艺术家 · 已用 12.4 GB · 音量 · 电池 78%</td>
+      </tr>
+      <tr>
+        <td class="tier">label</td><td class="num">12.5</td><td>行标题、分组标题、chip、列表项名</td>
+        <td class="muted">12.0 · 12.5 · 12.8</td><td class="num">25</td>
+        <td class="sample" style="font-size:12.5px">正在播放 · 可用网络 · 通知 · 系统声音</td>
+      </tr>
+      <tr>
+        <td class="tier">body</td><td class="num">13.5</td><td>正文、应用名、面板主文字 <span class="ver">= 官方 body</span></td>
+        <td class="muted">13.0 · 13.5 · 13.9</td><td class="num">11</td>
+        <td class="sample" style="font-size:13.5px">3D 查看器 · Visual Studio Code · 设置</td>
+      </tr>
+      <tr>
+        <td class="tier">strong</td><td class="num">14.5</td><td>菜单项、设置项标签（比正文大半档，有意为之）</td>
+        <td class="muted">14.0 · 14.2</td><td class="num">10</td>
+        <td class="sample" style="font-size:14.5px">新建文件夹 · 排列图标 · 显示设置</td>
+      </tr>
+      <tr>
+        <td class="tier">title</td><td class="num">16.0</td><td>面板标题</td>
+        <td class="muted">15.0 · 16.0</td><td class="num">3</td>
+        <td class="sample" style="font-size:16px">应用程序 · 设置</td>
+      </tr>
+      <tr>
+        <td class="tier">number</td><td class="num">19.0</td><td>大数字：音量、用量百分比、搜索输入</td>
+        <td class="muted">19.0 · 20.0</td><td class="num">5</td>
+        <td class="sample" style="font-size:19px;font-variant-numeric:tabular-nums">100 · 64%</td>
+      </tr>
+      <tr>
+        <td class="tier">hero</td><td class="num">22 ~ 46</td><td>单点装饰字：Launchpad 边缘提示、搜索预览大字与大图标 <strong>保留，不归档</strong></td>
+        <td class="muted">22.0 · 26.0 · 38.0 · 46.0</td><td class="num">4</td>
+        <td class="sample" style="font-size:22px"><span style="font-size:22px">⇢</span>&nbsp;<span style="font-size:26px">A</span>&nbsp;<span style="font-size:38px">▣</span></td>
+      </tr>
+    </table>
+    <p class="note">样张按浏览器 100% 缩放渲染，等于 Winova 在 100% DPI 下的逻辑像素；150% 屏实际放大 1.5 倍，档间比例不变。</p>
+  </div>
+
+  <h2>三、每个面板会发生什么</h2>
+  <div class="card">
+    <table>
+      <tr><th style="width:118px">面板</th><th style="width:56px">处数</th><th>元素范围</th><th style="width:230px">现值 → 目标</th></tr>
+      <tr><td>控制中心</td><td class="num">12</td><td>模块标题 / 模块副行 / 滑块标签 / sheet 块标题 / sheet 行</td><td>11.0 → caption；10.5 → micro；<span class="delta">9.5 → 10.5</span>；12.0 → label</td></tr>
+      <tr><td>HUD</td><td class="num">13</td><td>音量亮度数值 / 媒体标题与艺术家 / 混音器行 / 设备名 / 开关 / 更多</td><td>19.0 → number；13.0 → body；11.5 / 11.0 → caption；12.5 / 12.0 → label；10.5 → micro</td></tr>
+      <tr><td>网络面板</td><td class="num">7</td><td>标题 / 当前网络名 / 列表项 / 副行 / 页脚</td><td>13.0 → body；11.5 / 11.0 → caption；10.5 → micro</td></tr>
+      <tr><td>通知面板</td><td class="num">8</td><td>标题 / 应用名 / 通知标题 / 时间 / 正文 / 页脚</td><td>13.0 → body；11.5 / 11.0 → caption；10.0 / 10.5 → micro</td></tr>
+      <tr><td>搜索面板</td><td class="num">28</td><td>输入框 / 分组标题 / 结果名 / 副标题 / 控制行 / 预览大字</td><td><span class="delta">20.0 → 19.0</span>；15.0 → strong；13.0 → body；12.5 / 12.0 → label；11.0 → caption；26 / 38 / 46 → hero 保留</td></tr>
+      <tr><td>菜单栏</td><td class="num">14</td><td>时钟 / 隔岛文字 / 提供者名 / 窗口标题 / 用量百分比 / 状态行</td><td>13.0 → body；14.0 → strong；20.0 → number；12.8 / 12.0 → label；11.5 / 11.0 → caption</td></tr>
+      <tr><td>设置面板</td><td class="num">6</td><td>标题 / 标签 / 提示</td><td>16.0 → title（不变）；14.2 → strong；11.6 → caption</td></tr>
+      <tr><td>桌面右键菜单</td><td class="num">3</td><td>菜单项标签（亮 / 暗两套 TextFormat）</td><td>14.2 → strong</td></tr>
+      <tr><td>桌面图标</td><td class="num">4</td><td>应用名 / 重命名框 / 拖影文字</td><td>13.0 → body（`LABEL_FONT` 由 13.0 改引常量）</td></tr>
+      <tr><td>Launchpad</td><td class="num">11</td><td>搜索框 / 结果文件夹名 / 页标题 / 应用名 / 文件夹名 / chip / 排列提示 / × 角标 / 边缘提示</td><td>14.0 → strong；<span class="delta">15.0 → 16.0</span>；12.5 → label；11.5 → caption；22.0 → hero 保留</td></tr>
+      <tr><td>gfx 默认</td><td class="num">1</td><td><code>text_brush()</code> 的默认 13.0（菜单栏文字直通车）</td><td>13.0 → body</td></tr>
+      <tr><td><strong>合计</strong></td><td class="num"><strong>107</strong></td><td colspan="2" class="note">脚本抽取 93 处 + 菜单栏 10 处手写 + 桌面图标 4 处（走 <code>shell::LABEL_FONT</code>，脚本没覆盖）</td></tr>
+    </table>
+    <p class="note">"现值 → 目标"只列会变号的：凡等于档位值的（11.0 → 11.0、12.5 → 12.5、16.0 → 16.0）不列，改的是"从字面量变成常量名"，像素不变。</p>
+  </div>
+
+  <h2>四、需要你点头的 3 处（差 1 px，能看出来）</h2>
+  <div class="card">
+    <table>
+      <tr><th style="width:230px">位置</th><th style="width:130px">现值 → 提案</th><th>为什么</th></tr>
+      <tr class="flag"><td>控制中心 · 媒体副行（艺术家名）</td><td>9.5 → <b>10.5</b></td><td>全仓最小的字。9.5 在 150% 屏上已经发糊，抬 1 px 归入 micro 档。</td></tr>
+      <tr class="flag"><td>搜索面板 · 输入框文字 + 光标测量</td><td>20.0 → <b>19.0</b></td><td>它和菜单栏的用量百分比（20.0）同属"大数字"，现分属两个值。降 1 px 统一到 number 档；光标宽度跟同一常量，不另算。</td></tr>
+      <tr class="flag"><td>Launchpad · 页标题（"应用程序"）</td><td>15.0 → <b>16.0</b></td><td>设置面板标题是 16.0，这里 15.0。同一个语义两个值，抬齐。</td></tr>
+    </table>
+    <p class="note">其余 102 处全部是 ≤ 0.6 px 的位移（11.6 → 11.0 是唯一一处"零头"）。100% DPI 下是亚像素：D2D 按 0.5 px 定位，只有边缘灰阶变；150% 下是 0.75 px。文字宽度变 3–5%，但所有面板都走"量宽后夹紧"的 <code>fitted</code> 路径，不会溢出。若不接受其中任何一处，说一声，我把那一条保留原值并注明例外。</p>
+  </div>
+
+  <h2>五、明确不动的东西</h2>
+  <div class="card">
+    <ul>
+      <li><strong>小组件的比例字号</strong>。卡边长 × 0.045 ~ 0.094，随组件缩放，本来就没有固定像素——不要塞进阶梯。</li>
+      <li><strong>图标字形 15 px</strong>（<code>glyph_brush</code>，Segoe Fluent Icons）。那是图形，不是排版。</li>
+      <li><strong>寻访（fileman）</strong>。它已经在吃官方 <code>TypeScale</code>，本轮不改；只有 <code>quicklook</code> 与 <code>view.rs</code> 里三处手写 13.0 / 11.5，等你确认阶梯后一起接。</li>
+      <li><strong>hero 档</strong>：22（Launchpad 边缘提示）、26 / 38 / 46（搜索预览）。单点装饰，各自为政是有意的。</li>
+      <li><strong>字重</strong>。菜单项 <code>Medium</code>、日历"今天" <code>Semibold</code>，都是已定案的选择，本表不碰。</li>
+    </ul>
+  </div>
+
+  <h2>六、拍板后我会怎么做</h2>
+  <div class="card">
+    <p>1. 新建 <code>apps/dock/src/type_scale.rs</code>，10 个常量，注释标出每个与 <code>muelle_ui::TypeScale</code> 的对应关系（caption / body 直接引用官方值，不复制数字）。</p>
+    <p>2. 101 处调用点改成常量名，逐个面板做：控制中心 → HUD → 网络 → 通知 → 搜索 → 菜单栏 → 设置 → Launchpad → 桌面图标 → 桌面菜单。</p>
+    <p>3. <strong>每改完一个面板出一张对比图</strong>（改前 / 改后，亮暗各一张），Δ ≥ 0.9 的 5 处单独放大出图。你看着不对我就回退那一档。</p>
+    <p>4. 常量落定后，<code>HANDOFF.md</code> 加一节"排版阶梯"，写明"新面板必须从这 7 档里取值，不许写字面量"。</p>
+    <p class="note">工作区现在是干净的（只有 3 个文件的注释/文档改动未提交）。这一轮动手前我会先提交那 3 个文件。</p>
+  </div>
+</main>
+</body>
+</html>

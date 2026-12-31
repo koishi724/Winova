@@ -1,0 +1,29 @@
+/target
+**/*.rs.bk
+*.pdb
+*.exe
+*.prev*
+/dist
+/logs
+/apps/installer/payload/payload.zip
+/apps/settings/node_modules
+/apps/settings/dist
+/spikes/target
+/apps/settings/src-tauri/target
+/.workbuddy
+/.claude
+__pycache__/
+*.pyc
+# Design sources stay on disk; only the exported reference art is tracked.
+sample/*.psd
+# Local toolchain & internal agent logs/scratch
+/.cargo/config.toml
+/steam_appid.txt
+/EXECUTION-*.md
+/HANDOFF-GEMINI.md
+/HANDOFF-REVIEW.md
+/HANDOFF-TRAY.md
+
+# Internal debug screenshots / reference GIFs (kept locally, excluded from public repo)
+/docs/screenshots/
+/docs/design/launchpad-refs/

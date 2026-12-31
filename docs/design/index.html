@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Winova 文件管理器 · 设计稿 v1</title>
+<style>
+  :root { color-scheme: dark; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0b0c0f;
+    color: #e9ecf0;
+    font: 14px/1.6 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    padding: 40px 24px 80px;
+  }
+  .wrap { max-width: 1320px; margin: 0 auto; }
+  header { display: flex; align-items: baseline; gap: 14px; margin-bottom: 6px; }
+  h1 { font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+  header span { font-size: 12.5px; color: #6b737d; }
+  .lede { color: #98a0aa; font-size: 13.5px; max-width: 78ch; margin-bottom: 30px; }
+  .lede b { color: #e9ecf0; font-weight: 500; }
+  figure { margin: 0 0 44px; }
+  figure img {
+    width: 100%; height: auto; display: block;
+    border-radius: 12px;
+    box-shadow: 0 0 0 1px rgba(255,255,255,.06), 0 24px 60px rgba(0,0,0,.5);
+  }
+  figcaption { display: flex; gap: 10px; align-items: baseline; margin-top: 12px; font-size: 12.5px; color: #8c939c; }
+  figcaption b { color: #e9ecf0; font-weight: 500; font-size: 13.5px; }
+  .tokens { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 44px; }
+  .chip { display: flex; align-items: center; gap: 7px; font-size: 12px; color: #b9c0c9;
+          background: #14161a; padding: 6px 10px 6px 7px; border-radius: 7px; }
+  .chip i { width: 10px; height: 10px; border-radius: 3px; display: block; }
+  .sec { font-size: 15px; font-weight: 600; margin: 8px 0 6px; padding-top: 26px; border-top: 1px solid rgba(255,255,255,.06); }
+  footer { color: #5a616a; font-size: 12px; border-top: 1px solid rgba(255,255,255,.06); padding-top: 16px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Winova 文件管理器 · 设计稿 v1</h1>
+    <span>Atlas 的风格 × rustyfiles 的布局</span>
+  </header>
+  <p class="lede">
+    融合点：<b>文件类型 = 实心文档形状 + 类型色</b>。列表里是 30px 的小块，网格里是 70px 的同一枚放大——
+    切视图等于缩放同一个物件。界面本身永远黑白灰，彩色只给内容。
+  </p>
+
+  <div class="tokens">
+    <span class="chip"><i style="background:#92A3B8"></i>文件夹</span>
+    <span class="chip"><i style="background:#E27BB0"></i>图片</span>
+    <span class="chip"><i style="background:#8E7CF2"></i>视频</span>
+    <span class="chip"><i style="background:#DFA059"></i>音频</span>
+    <span class="chip"><i style="background:#E1665E"></i>PDF</span>
+    <span class="chip"><i style="background:#5FA8E8"></i>代码</span>
+    <span class="chip"><i style="background:#7FB489"></i>压缩包</span>
+    <span class="chip"><i style="background:#6E7BF2"></i>设计稿</span>
+    <span class="chip"><i style="background:#6FBF9B"></i>表格</span>
+  </div>
+
+  <figure>
+    <img src="01-list.png" alt="列表视图">
+    <figcaption><b>01 · 列表</b>40px 行高 / 30px 类型块 / 名称 13.5px / 元数据 12.5px 表格数字</figcaption>
+  </figure>
+
+  <figure>
+    <img src="02-grid.png" alt="网格视图">
+    <figcaption><b>02 · 网格</b>6 列 / 70px 文档物件 / 标签两行截断 / 选中只高亮图标区</figcaption>
+  </figure>
+
+  <figure>
+    <img src="03-preview.png" alt="预览检查器">
+    <figcaption><b>03 · 检查器</b>296px 常驻预览 / 元信息行 / 底部主次按钮</figcaption>
+  </figure>
+
+  <h2 class="sec">真程序（Slint 1.19，已跑起来）</h2>
+  <p class="lede" style="margin-bottom:22px">
+    纯原生 Rust + Slint，无 WebView / 无 JS。release 10.6 MB。10k 目录：读目录并建模型 24.2 ms、私有内存 19.8 MB。
+    下面是它自己的截图，不是设计稿。
+  </p>
+
+  <figure>
+    <img src="app/list-real.png" alt="真程序 · 列表">
+    <figcaption><b>真程序 · 列表</b>浏览 G:\CodeProject\AdvancedUI\docs\design，类型色、列宽、状态栏都与设计一致</figcaption>
+  </figure>
+
+  <figure>
+    <img src="app/grid-real.png" alt="真程序 · 网格">
+    <figcaption><b>真程序 · 网格</b>同一套 Path 图标放大到 70px，选中只高亮图标区</figcaption>
+  </figure>
+
+  <footer>规范全文：<code>docs/design/fileman-design-v1.md</code>　源文件：<code>G:/Coding/design/mockup/</code>　工程：<code>G:/Coding/slint-fileman</code></footer>
+</div>
+</body>
+</html>

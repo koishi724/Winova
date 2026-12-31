@@ -1,0 +1,30 @@
+{
+  "probe": "index-probe",
+  "read_only": true,
+  "elevation_attempted": false,
+  "generated_unix_ms": 1795016563878,
+  "volume_path": "\\\\.\\C:",
+  "open": {"ok": true, "error": null},
+  "journal": {
+    "ok": true, "error": null,
+    "journal_id": 133904831558859101, "first_usn": 121044992000, "next_usn": 121290601752,
+    "lowest_valid_usn": 0, "max_usn": 17592185978880,
+    "maximum_size": 233832448, "allocation_delta": 29097984
+  },
+  "mft_enum": {
+    "ok": true, "error": null,
+    "entries": 2155738, "files": 1720894, "directories": 434844,
+    "v2_records": 2155738, "other_version_records": 0,
+    "empty_names": 0, "malformed_records": 0,
+    "rounds": 319, "buffer_bytes": 1048576, "high_usn": 121290601752,
+    "reached_eof": true, "elapsed_ms": 5584.469, "entries_per_second": 386023.8,
+    "first_records": [{"file_reference_number":4785074604081169,"parent_file_reference_number":562949953426500,"usn":0,"reason":0,"file_attributes":22,"file_name":"Chkdsk"},{"file_reference_number":5629499534213140,"parent_file_reference_number":1407374883553285,"usn":0,"reason":0,"file_attributes":6,"file_name":"bootTel.dat"},{"file_reference_number":281474976710683,"parent_file_reference_number":3096224743817227,"usn":0,"reason":0,"file_attributes":22,"file_name":"$RmMetadata"},{"file_reference_number":281474976710686,"parent_file_reference_number":281474976710683,"usn":0,"reason":0,"file_attributes":22,"file_name":"$TxfLog"},{"file_reference_number":281474976710687,"parent_file_reference_number":281474976710683,"usn":0,"reason":0,"file_attributes":22,"file_name":"$Txf"}]
+  },
+  "usn_read": {
+    "ok": false, "error": {"win32":87,"hresult":2147942487,"message":"\u53c2\u6570\u9519\u8bef\u3002"},
+    "requested_start_usn": 121289553176, "actual_start_usn": 121289553176,
+    "next_usn": 121289553176, "bytes_read": 0, "records": 0, "rounds": 1,
+    "elapsed_ms": 0.601, "first_records": []
+  },
+  "memory": {"working_set_bytes": 9043968, "peak_working_set_bytes": 10096640, "error": null}
+}

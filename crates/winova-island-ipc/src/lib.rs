@@ -1,0 +1,873 @@
+//! Lightweight local Named Pipe IPC protocol and clipboard helpers shared
+//! between `winova.exe` (Dynamic Island), `winova-drop.exe` (Phone Light-Sync),
+//! `winova-ai.exe` (AI Office Assistant), and CLI hooks (`Claude Code`, `Codex`,
+//! `OpenCode`).
+//!
+//! Design goals:
+//! - Zero background polling: server blocks in `ConnectNamedPipe` (0% idle CPU).
+//! - Fire-and-forget JSON-lines over `\\.\pipe\WinovaIsland`.
+//! - Sensitive clipboard writes set Microsoft's standard exclusion formats so
+//!   SMS OTPs never pollute Winova's clipboard history or cloud clipboard.
+
+use std::io;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::thread::{self, JoinHandle};
+
+use serde::{Deserialize, Serialize};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_BROKEN_PIPE, ERROR_PIPE_CONNECTED, GENERIC_WRITE, GetLastError, HANDLE,
+    HGLOBAL, INVALID_HANDLE_VALUE,
+};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE,
+    FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_INBOUND, ReadFile, WriteFile,
+};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
+    SetClipboardData,
+};
+use windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
+use windows::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
+    PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
+};
+use windows::core::{PCWSTR, w};
+
+/// Named pipe path listened on by `winova.exe` when the Dynamic Island is on.
+pub const PIPE_NAME: &str = r"\\.\pipe\WinovaIsland";
+
+/// Reverse control pipe used by the Dynamic Island to send Answer/Reject/Dismiss
+/// commands back to the on-demand Bluetooth bridge (`winova-bt.exe`).
+pub const BT_CONTROL_PIPE: &str = r"\\.\pipe\WinovaBtControl";
+
+/// Control command sent from the Dynamic Island to `winova-bt.exe`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum BtControlCommand {
+    AnswerCall,
+    RejectCall,
+    DismissNotification { uid: u32 },
+}
+
+const CF_UNICODETEXT: u32 = 13;
+
+/// Supported AI coding/office agent tools displayed in the Dynamic Island.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentTool {
+    ClaudeCode,
+    Codex,
+    WorkBuddy,
+    Antigravity,
+    OpenCode,
+    Custom(String),
+}
+
+impl AgentTool {
+    /// Parses loose tool names from CLI hooks, notifications, or process names.
+    #[must_use]
+    pub fn from_loose(raw: &str) -> Self {
+        let low = raw.trim().to_ascii_lowercase();
+        if low.contains("claude") {
+            Self::ClaudeCode
+        } else if low.contains("codex") || low.contains("openai") {
+            Self::Codex
+        } else if low.contains("workbuddy") || low.contains("work_buddy") || low.contains("work buddy") {
+            Self::WorkBuddy
+        } else if low.contains("antigravity") || low.contains("agy") {
+            Self::Antigravity
+        } else if low.contains("opencode") || low.contains("open_code") || low.contains("open code") {
+            Self::OpenCode
+        } else if low.is_empty() {
+            Self::Custom("AI".to_owned())
+        } else {
+            Self::Custom(raw.trim().to_owned())
+        }
+    }
+
+    /// Detects whether a notification app name / app_id belongs to a known AI tool.
+    #[must_use]
+    pub fn detect_from_app(app: &str, app_id: &str, title: &str) -> Option<Self> {
+        let combined = format!("{app} {app_id} {title}").to_ascii_lowercase();
+        if combined.contains("antigravity") {
+            Some(Self::Antigravity)
+        } else if combined.contains("workbuddy") || combined.contains("work buddy") {
+            Some(Self::WorkBuddy)
+        } else if combined.contains("claude code") || combined.contains("claude") {
+            Some(Self::ClaudeCode)
+        } else if combined.contains("codex") {
+            Some(Self::Codex)
+        } else if combined.contains("opencode") {
+            Some(Self::OpenCode)
+        } else {
+            None
+        }
+    }
+
+    /// Human-readable short display name.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        match self {
+            Self::ClaudeCode => "Claude Code",
+            Self::Codex => "Codex",
+            Self::WorkBuddy => "WorkBuddy",
+            Self::Antigravity => "Antigravity",
+            Self::OpenCode => "OpenCode",
+            Self::Custom(name) => name.as_str(),
+        }
+    }
+
+    /// Compact 1–2 char monogram badge drawn inside the circular/squircle pill.
+    #[must_use]
+    pub fn monogram(&self) -> &str {
+        match self {
+            Self::ClaudeCode => "C",
+            Self::Codex => "Cx",
+            Self::WorkBuddy => "W",
+            Self::Antigravity => "A",
+            Self::OpenCode => "OC",
+            Self::Custom(name) => name.get(..1).unwrap_or("A"),
+        }
+    }
+
+    /// Signature RGB brand accent color `(r, g, b)`.
+    #[must_use]
+    pub fn accent_rgb(&self) -> (u8, u8, u8) {
+        match self {
+            Self::ClaudeCode => (217, 119, 87),   // Anthropic terracotta
+            Self::Codex => (16, 163, 127),        // OpenAI emerald
+            Self::WorkBuddy => (99, 102, 241),    // Indigo
+            Self::Antigravity => (66, 133, 244),  // Google blue
+            Self::OpenCode => (168, 85, 247),     // Vivid violet
+            Self::Custom(_) => (56, 189, 248),    // Sky cyan
+        }
+    }
+
+    /// Whether a foreground window title or executable name corresponds to this
+    /// agent tool (used to auto-dismiss `[AI | ✓]` when the user switches back).
+    #[must_use]
+    pub fn matches_foreground(&self, title: &str, exe: &str, hint: Option<&str>) -> bool {
+        let t = title.to_ascii_lowercase();
+        let e = exe.to_ascii_lowercase();
+        if let Some(h) = hint {
+            let hl = h.trim().to_ascii_lowercase();
+            if !hl.is_empty() && (t.contains(&hl) || e.contains(&hl)) {
+                return true;
+            }
+        }
+        match self {
+            Self::ClaudeCode => {
+                t.contains("claude")
+                    || e.contains("claude")
+                    || (t.contains("claude") && is_terminal_exe(&e))
+            }
+            Self::Codex => t.contains("codex") || e.contains("codex"),
+            Self::WorkBuddy => t.contains("workbuddy") || e.contains("workbuddy"),
+            Self::Antigravity => t.contains("antigravity") || e.contains("antigravity"),
+            Self::OpenCode => t.contains("opencode") || e.contains("opencode"),
+            Self::Custom(name) => {
+                let nl = name.to_ascii_lowercase();
+                !nl.is_empty() && (t.contains(&nl) || e.contains(&nl))
+            }
+        }
+    }
+}
+
+fn is_terminal_exe(exe_lower: &str) -> bool {
+    exe_lower.contains("windowsterminal")
+        || exe_lower.contains("pwsh")
+        || exe_lower.contains("powershell")
+        || exe_lower.contains("wezterm")
+        || exe_lower.contains("alacritty")
+        || exe_lower.contains("code.exe")
+        || exe_lower.contains("cursor.exe")
+}
+
+/// Lifecycle state of an AI agent activity in the Dynamic Island.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRunState {
+    Running,
+    Waiting,
+    Done,
+    Clear,
+}
+
+impl AgentRunState {
+    #[must_use]
+    pub fn from_loose(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "running" | "start" | "working" | "busy" | "in_progress" => Self::Running,
+            "waiting" | "approval" | "confirm" | "permission" | "input" | "ask" => Self::Waiting,
+            "done" | "complete" | "completed" | "finished" | "stop" | "success" => Self::Done,
+            "clear" | "dismiss" | "cancel" | "idle" => Self::Clear,
+            _ => Self::Running,
+        }
+    }
+}
+
+/// Visual category for transient Dynamic Island toasts / progress cards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToastKind {
+    Bluetooth,
+    Focus,
+    Drop,
+    Clipboard,
+    Ai,
+    Sms,
+    Call,
+    Lock,
+    Info,
+}
+
+/// Lifecycle state of an incoming phone call mirrored to the Dynamic Island.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CallState {
+    Ringing,
+    Answered,
+    Ended,
+}
+
+/// A single event pushed to the Dynamic Island over `\\.\pipe\WinovaIsland`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum IslandEvent {
+    AgentState {
+        tool: AgentTool,
+        state: AgentRunState,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        subtitle: String,
+        #[serde(default)]
+        window_hint: Option<String>,
+        #[serde(default)]
+        artifact_path: Option<String>,
+    },
+    SmsOtp {
+        sender: String,
+        code: String,
+        #[serde(default)]
+        preview: String,
+        #[serde(default)]
+        auto_copied: bool,
+    },
+    Toast {
+        kind: ToastKind,
+        title: String,
+        #[serde(default)]
+        subtitle: String,
+        #[serde(default = "default_toast_ms")]
+        duration_ms: u32,
+    },
+    Progress {
+        id: String,
+        kind: ToastKind,
+        title: String,
+        #[serde(default)]
+        subtitle: String,
+        /// `0.0..=1.0`, or negative for indeterminate pulse.
+        #[serde(default)]
+        fraction: f32,
+        #[serde(default)]
+        done: bool,
+        #[serde(default)]
+        artifact_path: Option<String>,
+    },
+    IncomingCall {
+        caller: String,
+        #[serde(default)]
+        number: String,
+        state: CallState,
+    },
+    LockCountdown {
+        /// Remaining seconds before auto-lock (`0` clears/cancels the countdown).
+        seconds_left: u32,
+        #[serde(default)]
+        device_name: String,
+    },
+    QrShare {
+        title: String,
+        #[serde(default)]
+        subtitle: String,
+        url: String,
+        #[serde(default)]
+        qr_svg: String,
+    },
+    Clear {
+        #[serde(default)]
+        id: Option<String>,
+    },
+}
+
+fn default_toast_ms() -> u32 {
+    2400
+}
+
+/// Parses CLI hook arguments after `--island-hook`, e.g.:
+/// `winova --island-hook claude_code done "构建完成" "3 个文件已更新"`
+/// `winova --island-hook --tool codex --state waiting --title "需要确认"`
+/// `winova --island-hook --json '{"type":"agent_state",...}'`
+#[must_use]
+pub fn parse_cli_hook_args(args: &[&str]) -> Option<IslandEvent> {
+    if args.is_empty() {
+        return None;
+    }
+    if args.len() >= 2 && args[0] == "--json" {
+        return serde_json::from_str::<IslandEvent>(args[1]).ok();
+    }
+    if args[0].starts_with('{') {
+        return serde_json::from_str::<IslandEvent>(args[0]).ok();
+    }
+    let mut tool: Option<String> = None;
+    let mut state: Option<String> = None;
+    let mut title = String::new();
+    let mut subtitle = String::new();
+    let mut window_hint: Option<String> = None;
+    let mut artifact_path: Option<String> = None;
+    let mut positional: Vec<&str> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            "--tool" | "-t" if i + 1 < args.len() => {
+                tool = Some(args[i + 1].to_owned());
+                i += 2;
+            }
+            "--state" | "-s" if i + 1 < args.len() => {
+                state = Some(args[i + 1].to_owned());
+                i += 2;
+            }
+            "--title" | "-m" if i + 1 < args.len() => {
+                title = args[i + 1].to_owned();
+                i += 2;
+            }
+            "--subtitle" if i + 1 < args.len() => {
+                subtitle = args[i + 1].to_owned();
+                i += 2;
+            }
+            "--window" if i + 1 < args.len() => {
+                window_hint = Some(args[i + 1].to_owned());
+                i += 2;
+            }
+            "--artifact" if i + 1 < args.len() => {
+                artifact_path = Some(args[i + 1].to_owned());
+                i += 2;
+            }
+            other => {
+                positional.push(other);
+                i += 1;
+            }
+        }
+    }
+
+    let tool_str = tool
+        .as_deref()
+        .or_else(|| positional.first().copied())
+        .unwrap_or("claude_code");
+    let state_str = state
+        .as_deref()
+        .or_else(|| positional.get(1).copied())
+        .unwrap_or("done");
+    if title.is_empty()
+        && let Some(t) = positional.get(2)
+    {
+        title = (*t).to_owned();
+    }
+    if subtitle.is_empty()
+        && let Some(s) = positional.get(3)
+    {
+        subtitle = (*s).to_owned();
+    }
+
+    Some(IslandEvent::AgentState {
+        tool: AgentTool::from_loose(tool_str),
+        state: AgentRunState::from_loose(state_str),
+        title,
+        subtitle,
+        window_hint,
+        artifact_path,
+    })
+}
+
+/// Sends a single `IslandEvent` to the running `winova.exe` Dynamic Island pipe.
+/// Returns quickly with an error if the Dynamic Island is disabled or not running.
+pub fn send_event(event: &IslandEvent) -> io::Result<()> {
+    send_json_line(PIPE_NAME, event)
+}
+
+/// Sends a control command from the Dynamic Island to `winova-bt.exe`.
+/// Fails fast when `winova-bt.exe` is not running.
+pub fn send_bt_control(cmd: &BtControlCommand) -> io::Result<()> {
+    send_json_line(BT_CONTROL_PIPE, cmd)
+}
+
+fn send_json_line<T: Serialize>(pipe_name: &str, payload: &T) -> io::Result<()> {
+    let mut line = serde_json::to_string(payload)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    line.push('\n');
+
+    let pipe_wide = wide_null(pipe_name);
+    // Brief wait (up to 150ms) in case a previous client is disconnecting.
+    // SAFETY: `pipe_wide` is NUL-terminated UTF-16.
+    let _ = unsafe { WaitNamedPipeW(PCWSTR(pipe_wide.as_ptr()), 150) };
+
+    // SAFETY: Opening a local named pipe with write access.
+    let handle = unsafe {
+        CreateFileW(
+            PCWSTR(pipe_wide.as_ptr()),
+            GENERIC_WRITE.0,
+            FILE_SHARE_NONE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    }
+    .map_err(|e| io::Error::new(io::ErrorKind::NotConnected, e))?;
+
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::new(
+            io::ErrorKind::NotConnected,
+            "invalid named pipe handle",
+        ));
+    }
+
+    let bytes = line.as_bytes();
+    let mut written = 0u32;
+    // SAFETY: `handle` is valid and `bytes` stays live for the call.
+    let write_res = unsafe { WriteFile(handle, Some(bytes), Some(&raw mut written), None) };
+    // SAFETY: Flushing and closing our own handle.
+    unsafe {
+        let _ = FlushFileBuffers(handle);
+        let _ = CloseHandle(handle);
+    }
+    write_res.map_err(|e| io::Error::other(e))?;
+    Ok(())
+}
+
+/// Background Named Pipe server inside `winova-bt.exe` receiving
+/// [`BtControlCommand`]s from the Dynamic Island with 0% idle CPU.
+pub struct BtControlServer {
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl BtControlServer {
+    pub fn start(on_cmd: impl Fn(BtControlCommand) + Send + 'static) -> io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let join = thread::Builder::new()
+            .name("winova-bt-control".into())
+            .spawn(move || run_bt_control_loop(stop_flag, on_cmd))?;
+        Ok(Self {
+            stop,
+            join: Some(join),
+        })
+    }
+}
+
+impl Drop for BtControlServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let pipe_wide = wide_null(BT_CONTROL_PIPE);
+        // SAFETY: Unblocking our own listener pipe.
+        unsafe {
+            if let Ok(h) = CreateFileW(
+                PCWSTR(pipe_wide.as_ptr()),
+                GENERIC_WRITE.0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            ) && h != INVALID_HANDLE_VALUE
+            {
+                let _ = CloseHandle(h);
+            }
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+fn run_bt_control_loop(
+    stop: Arc<AtomicBool>,
+    on_cmd: impl Fn(BtControlCommand) + Send + 'static,
+) {
+    let pipe_wide = wide_null(BT_CONTROL_PIPE);
+    while !stop.load(Ordering::Acquire) {
+        // SAFETY: Standard inbound byte-stream named pipe creation.
+        let handle = unsafe {
+            CreateNamedPipeW(
+                PCWSTR(pipe_wide.as_ptr()),
+                FILE_FLAGS_AND_ATTRIBUTES(PIPE_ACCESS_INBOUND.0),
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                PIPE_UNLIMITED_INSTANCES,
+                0,
+                8 * 1024,
+                0,
+                None,
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            thread::sleep(std::time::Duration::from_millis(250));
+            continue;
+        }
+
+        // SAFETY: Blocking wait for a client connection; 0% CPU while idle.
+        let connected = unsafe { ConnectNamedPipe(handle, None) }.is_ok()
+            || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+
+        if stop.load(Ordering::Acquire) {
+            unsafe {
+                let _ = DisconnectNamedPipe(handle);
+                let _ = CloseHandle(handle);
+            }
+            break;
+        }
+
+        if connected {
+            let mut acc = Vec::<u8>::with_capacity(256);
+            let mut buf = [0u8; 1024];
+            loop {
+                let mut read = 0u32;
+                // SAFETY: Reading into stack buffer from valid connected pipe.
+                let ok = unsafe { ReadFile(handle, Some(&mut buf), Some(&raw mut read), None) };
+                if ok.is_err() || read == 0 {
+                    break;
+                }
+                acc.extend_from_slice(&buf[..read as usize]);
+                while let Some(nl) = acc.iter().position(|&b| b == b'\n') {
+                    let line: Vec<u8> = acc.drain(..=nl).collect();
+                    if let Ok(text) = std::str::from_utf8(&line)
+                        && let Ok(cmd) = serde_json::from_str::<BtControlCommand>(text.trim())
+                    {
+                        on_cmd(cmd);
+                    }
+                }
+                if acc.len() > 32 * 1024 {
+                    acc.clear();
+                }
+            }
+        }
+        unsafe {
+            let _ = DisconnectNamedPipe(handle);
+            let _ = CloseHandle(handle);
+        }
+    }
+}
+
+/// Background Named Pipe server receiving `IslandEvent` JSON lines with 0% idle CPU.
+pub struct PipeServer {
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl PipeServer {
+    pub fn start(on_event: impl Fn(IslandEvent) + Send + 'static) -> io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let join = thread::Builder::new()
+            .name("winova-island-ipc".into())
+            .spawn(move || run_pipe_loop(stop_flag, on_event))?;
+        Ok(Self {
+            stop,
+            join: Some(join),
+        })
+    }
+}
+
+impl Drop for PipeServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        // Unblock `ConnectNamedPipe` by briefly connecting as a dummy client.
+        let pipe_wide = wide_null(PIPE_NAME);
+        // SAFETY: Unblocking our own listener pipe.
+        unsafe {
+            if let Ok(h) = CreateFileW(
+                PCWSTR(pipe_wide.as_ptr()),
+                GENERIC_WRITE.0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            ) && h != INVALID_HANDLE_VALUE
+            {
+                let _ = CloseHandle(h);
+            }
+        }
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+fn run_pipe_loop(stop: Arc<AtomicBool>, on_event: impl Fn(IslandEvent) + Send + 'static) {
+    let pipe_wide = wide_null(PIPE_NAME);
+    while !stop.load(Ordering::Acquire) {
+        // SAFETY: Standard inbound byte-stream named pipe creation.
+        let handle = unsafe {
+            CreateNamedPipeW(
+                PCWSTR(pipe_wide.as_ptr()),
+                FILE_FLAGS_AND_ATTRIBUTES(PIPE_ACCESS_INBOUND.0),
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                PIPE_UNLIMITED_INSTANCES,
+                0,
+                16 * 1024,
+                0,
+                None,
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            // Back off briefly if pipe creation fails (e.g. during shutdown).
+            thread::sleep(std::time::Duration::from_millis(250));
+            continue;
+        }
+
+        // SAFETY: Blocking wait for a client connection; 0% CPU while idle.
+        let connected = unsafe { ConnectNamedPipe(handle, None) }.is_ok()
+            || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+
+        if stop.load(Ordering::Acquire) {
+            unsafe {
+                let _ = DisconnectNamedPipe(handle);
+                let _ = CloseHandle(handle);
+            }
+            break;
+        }
+
+        if connected {
+            let mut acc = Vec::<u8>::with_capacity(512);
+            let mut buf = [0u8; 2048];
+            loop {
+                let mut read = 0u32;
+                // SAFETY: Reading into stack buffer from valid connected pipe.
+                let ok = unsafe { ReadFile(handle, Some(&mut buf), Some(&raw mut read), None) };
+                if ok.is_err() {
+                    let err = unsafe { GetLastError() };
+                    if err == ERROR_BROKEN_PIPE {
+                        break;
+                    }
+                    break;
+                }
+                if read == 0 {
+                    break;
+                }
+                acc.extend_from_slice(&buf[..read as usize]);
+                if acc.len() > 256 * 1024 {
+                    break;
+                }
+            }
+            if let Ok(text) = std::str::from_utf8(&acc) {
+                for line in text.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Ok(event) = serde_json::from_str::<IslandEvent>(trimmed) {
+                        on_event(event);
+                    }
+                }
+            }
+        }
+
+        // SAFETY: Releasing per-connection pipe instance.
+        unsafe {
+            let _ = DisconnectNamedPipe(handle);
+            let _ = CloseHandle(handle);
+        }
+    }
+}
+
+/// Writes UTF-8 text to the Windows clipboard. When `sensitive` is true (e.g.
+/// SMS OTP), also writes Microsoft's `ExcludeClipboardContentFromMonitorProcessing`
+/// and `CanIncludeInClipboardHistory = 0` so Winova's clipboard history and
+/// Windows Cloud Clipboard never store the secret.
+pub fn copy_text_to_clipboard(text: &str, sensitive: bool) -> io::Result<()> {
+    let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = utf16.len() * std::mem::size_of::<u16>();
+
+    for _ in 0..8 {
+        // SAFETY: Opening system clipboard for current process.
+        if unsafe { OpenClipboard(None) }.is_ok() {
+            let res = (|| -> io::Result<()> {
+                // SAFETY: Clipboard is open.
+                unsafe { EmptyClipboard().map_err(|e| io::Error::other(e))? };
+                set_global_bytes(CF_UNICODETEXT, unsafe {
+                    std::slice::from_raw_parts(utf16.as_ptr().cast::<u8>(), byte_len)
+                })?;
+                if sensitive {
+                    let zero = 0u32.to_ne_bytes();
+                    let exclude = unsafe {
+                        RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"))
+                    };
+                    if exclude != 0 {
+                        let _ = set_global_bytes(exclude, &zero);
+                    }
+                    let history =
+                        unsafe { RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")) };
+                    if history != 0 {
+                        let _ = set_global_bytes(history, &zero);
+                    }
+                    let cloud =
+                        unsafe { RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")) };
+                    if cloud != 0 {
+                        let _ = set_global_bytes(cloud, &zero);
+                    }
+                }
+                Ok(())
+            })();
+            // SAFETY: Balanced with `OpenClipboard`.
+            unsafe {
+                let _ = CloseClipboard();
+            }
+            return res;
+        }
+        thread::sleep(std::time::Duration::from_millis(12));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "could not open clipboard",
+    ))
+}
+
+/// Reads plain Unicode text from the Windows clipboard, if present.
+#[must_use]
+pub fn read_clipboard_text() -> Option<String> {
+    for _ in 0..6 {
+        // SAFETY: Opening clipboard for read-only inspection.
+        if unsafe { OpenClipboard(None) }.is_ok() {
+            let out = (|| -> Option<String> {
+                let handle = unsafe { GetClipboardData(CF_UNICODETEXT) }.ok()?;
+                if handle.is_invalid() {
+                    return None;
+                }
+                let hglobal = HGLOBAL(handle.0);
+                let size = unsafe { GlobalSize(hglobal) };
+                if size < 2 {
+                    return None;
+                }
+                let ptr = unsafe { GlobalLock(hglobal) };
+                if ptr.is_null() {
+                    return None;
+                }
+                let units = unsafe {
+                    std::slice::from_raw_parts(ptr.cast::<u16>(), size / 2)
+                };
+                let len = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+                let text = String::from_utf16_lossy(&units[..len]);
+                let _ = unsafe { GlobalUnlock(hglobal) };
+                Some(text)
+            })();
+            unsafe {
+                let _ = CloseClipboard();
+            }
+            return out;
+        }
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+    None
+}
+
+fn set_global_bytes(format: u32, bytes: &[u8]) -> io::Result<()> {
+    // SAFETY: Allocates moveable global memory transferred to the clipboard.
+    let hglobal = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) }
+        .map_err(|e| io::Error::other(e))?;
+    let ptr = unsafe { GlobalLock(hglobal) };
+    if ptr.is_null() {
+        return Err(io::Error::other("GlobalLock failed"));
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
+        let _ = GlobalUnlock(hglobal);
+        SetClipboardData(format, Some(HANDLE(hglobal.0))).map_err(|e| io::Error::other(e))?;
+    }
+    Ok(())
+}
+
+fn wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn island_event_roundtrip_json() {
+        let ev = IslandEvent::AgentState {
+            tool: AgentTool::ClaudeCode,
+            state: AgentRunState::Done,
+            title: "Build succeeded".into(),
+            subtitle: "3 files updated".into(),
+            window_hint: Some("WindowsTerminal".into()),
+            artifact_path: Some(r"C:\Workspace\report.md".into()),
+        };
+        let json = serde_json::to_string(&ev).expect("serialize");
+        let back: IslandEvent = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(ev, back);
+    }
+
+    #[test]
+    fn parse_cli_hook_positional_and_flags() {
+        let ev = parse_cli_hook_args(&["claude", "done", "Task complete", "0 errors"]).unwrap();
+        assert_eq!(
+            ev,
+            IslandEvent::AgentState {
+                tool: AgentTool::ClaudeCode,
+                state: AgentRunState::Done,
+                title: "Task complete".into(),
+                subtitle: "0 errors".into(),
+                window_hint: None,
+                artifact_path: None,
+            }
+        );
+
+        let ev2 = parse_cli_hook_args(&[
+            "--tool",
+            "opencode",
+            "--state",
+            "waiting",
+            "--title",
+            "Confirm shell command",
+        ])
+        .unwrap();
+        assert_eq!(
+            ev2,
+            IslandEvent::AgentState {
+                tool: AgentTool::OpenCode,
+                state: AgentRunState::Waiting,
+                title: "Confirm shell command".into(),
+                subtitle: String::new(),
+                window_hint: None,
+                artifact_path: None,
+            }
+        );
+    }
+
+    #[test]
+    fn detect_ai_tools_from_notification_metadata() {
+        assert_eq!(
+            AgentTool::detect_from_app("Antigravity", "com.google.antigravity", "Done"),
+            Some(AgentTool::Antigravity)
+        );
+        assert_eq!(
+            AgentTool::detect_from_app("WorkBuddy", "", "任务已完成"),
+            Some(AgentTool::WorkBuddy)
+        );
+        assert_eq!(
+            AgentTool::detect_from_app("WeChat", "Tencent.WeChat", "你好"),
+            None
+        );
+    }
+}

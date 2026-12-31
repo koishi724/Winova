@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Winova · 菜单栏系统菜单 + 控制中心 v1</title>
+<style>
+  :root{
+    --page:#F2F3F5; --txt:#15181D; --txt2:#5F6773; --txt3:#8A929C;
+    --accent:#2F6FB3; --accent-dk:#5B9EE0;
+    --glass-l:rgba(246,246,248,.74); --glass-d:rgba(32,34,38,.76);
+    --hair-l:rgba(21,24,29,.09); --hair-d:rgba(255,255,255,.10);
+  }
+  *{box-sizing:border-box}
+  body{margin:0;padding:44px 48px 96px;background:var(--page);color:var(--txt);
+    font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
+    -webkit-font-smoothing:antialiased}
+  h1{font-size:19px;font-weight:600;margin:0 0 8px;letter-spacing:-.01em}
+  h2{font-size:14px;font-weight:600;margin:52px 0 14px;padding-top:26px;border-top:1px solid #E0E4E9}
+  .lede{font-size:13px;color:var(--txt2);margin:0 0 26px;line-height:1.75;max-width:860px}
+  .lede b{color:var(--txt);font-weight:600}
+  .cap{font-size:12px;color:var(--txt3);margin:10px 0 0}
+  .cap b{color:var(--txt2);font-weight:600}
+
+  .wp{position:relative;border-radius:14px;overflow:hidden;
+    box-shadow:0 18px 44px rgba(15,23,35,.20),0 0 0 1px rgba(15,23,35,.07);
+    background:
+      radial-gradient(120% 90% at 12% 6%,#6E8FA8 0%,rgba(110,143,168,0) 55%),
+      radial-gradient(90% 80% at 88% 18%,#9FB9B0 0%,rgba(159,185,176,0) 60%),
+      radial-gradient(100% 100% at 50% 125%,#2F4A57 0%,rgba(47,74,87,0) 70%),
+      linear-gradient(160deg,#3D5B6B,#22343F)}
+  .wp.dk{background:
+      radial-gradient(120% 90% at 14% 4%,#3A4C5A 0%,rgba(58,76,90,0) 55%),
+      radial-gradient(80% 70% at 90% 24%,#43514C 0%,rgba(67,81,76,0) 60%),
+      radial-gradient(100% 100% at 50% 125%,#111820 0%,rgba(17,24,32,0) 70%),
+      linear-gradient(160deg,#28343D,#151D24)}
+
+  .bar{position:absolute;top:0;left:0;right:0;height:28px;display:flex;align-items:center;
+    padding:0 14px;gap:18px;background:rgba(246,246,248,.52);
+    backdrop-filter:blur(26px) saturate(130%);-webkit-backdrop-filter:blur(26px) saturate(130%)}
+  .bar .app{font-size:13px;font-weight:600;color:#12161B;padding:2px 8px;margin-left:-8px;border-radius:6px;
+    background:rgba(0,0,0,.10)}
+  .bar .app.plain{background:none}
+  .bar .grow{flex:1}
+  .bar .clock{font-size:12.5px;color:rgba(20,26,32,.78);display:flex;align-items:center;gap:14px}
+  .bar .clock svg{width:15px;height:15px;display:block;color:rgba(20,26,32,.7)}
+
+  .menu{position:absolute;top:34px;left:14px;width:268px;padding:4px;border-radius:10px;
+    background:var(--glass-l);backdrop-filter:blur(30px) saturate(150%);-webkit-backdrop-filter:blur(30px) saturate(150%);
+    box-shadow:0 20px 44px rgba(12,20,30,.28),0 0 0 1px rgba(255,255,255,.55) inset,0 0 0 .5px rgba(12,20,30,.16)}
+  .menu .mi{height:26px;display:flex;align-items:center;gap:8px;padding:0 10px;border-radius:6px;
+    font-size:13.5px;color:#14181E}
+  .menu .mi .k{margin-left:auto;font-size:11.5px;color:#89919C;letter-spacing:.01em}
+  .menu .mi .ch{margin-left:auto;width:13px;height:13px;color:#89919C}
+  .menu .mi.hot{background:rgba(0,0,0,.075)}
+  .menu .mi.dim{color:#9AA2AC}
+  .menu .sep{height:1px;margin:4px 6px;background:rgba(21,24,29,.12)}
+
+  .backdrop{position:absolute;inset:0;background:rgba(10,16,22,.18)}
+
+  .cc{width:322px;border-radius:18px;padding:12px;
+    background:var(--glass-l);backdrop-filter:blur(34px) saturate(150%);-webkit-backdrop-filter:blur(34px) saturate(150%);
+    box-shadow:0 24px 56px rgba(10,18,28,.26),0 0 0 1px rgba(255,255,255,.5) inset,0 0 0 .5px rgba(10,18,28,.14);
+    color:#15181D;font-size:13px;user-select:none}
+  .cc.dark{background:var(--glass-d);color:#EDEFF2;
+    box-shadow:0 24px 56px rgba(0,0,0,.42),0 0 0 1px rgba(255,255,255,.09) inset,0 0 0 .5px rgba(0,0,0,.4)}
+  .row2{display:flex;align-items:center;gap:10px;height:46px;padding:0 6px}
+  .row1{display:flex;align-items:center;gap:10px;height:44px;padding:0 6px}
+  .row0{display:flex;align-items:center;gap:10px;height:40px;padding:0 6px}
+  .hr{height:1px;background:var(--hair-l);margin:0 2px}
+  .cc.dark .hr{background:var(--hair-d)}
+  .ic{width:17px;height:17px;flex:0 0 auto;color:#4E5761}
+  .cc.dark .ic{color:#B8BEC7}
+  .ic svg{width:17px;height:17px;display:block}
+  .ic.s15,.ic.s15 svg{width:15px;height:15px}
+  .stack{display:flex;flex-direction:column;gap:1px;min-width:0}
+  .stack b{font-size:13px;font-weight:600;letter-spacing:.005em}
+  .stack i{font-size:11.5px;font-style:normal;color:#6E7783}
+  .cc.dark .stack i{color:#9AA2AC}
+  .cc.dark .stack b{font-weight:500}
+  .sw{margin-left:auto;width:36px;height:20px;border-radius:10px;border:0;padding:0;position:relative;
+    background:rgba(21,24,29,.22);cursor:pointer;transition:background .16s ease;flex:0 0 auto}
+  .cc.dark .sw{background:rgba(255,255,255,.22)}
+  .sw::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;
+    background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.28);transition:transform .16s cubic-bezier(.3,.8,.4,1)}
+  .sw.on{background:var(--accent)}
+  .cc.dark .sw.on{background:var(--accent-dk)}
+  .sw.on::after{transform:translateX(16px)}
+  .track{position:relative;flex:1 1 auto;height:22px;display:flex;align-items:center;cursor:pointer;touch-action:none}
+  .track .rail{position:absolute;left:0;right:0;height:4px;border-radius:2px;background:rgba(21,24,29,.16)}
+  .cc.dark .track .rail{background:rgba(255,255,255,.20)}
+  .track .fill{position:absolute;left:0;height:4px;border-radius:2px;background:var(--accent)}
+  .cc.dark .track .fill{background:var(--accent-dk)}
+  .track .knob{position:absolute;width:13px;height:13px;border-radius:50%;background:#fff;
+    box-shadow:0 1px 3px rgba(0,0,0,.32);transform:translateX(-50%)}
+  .num{width:22px;text-align:right;font-size:11.5px;color:#6E7783;font-variant-numeric:tabular-nums}
+  .cc.dark .num{color:#9AA2AC}
+  .media{display:flex;align-items:center;gap:11px;height:64px;padding:0 6px}
+  .cover{width:40px;height:40px;border-radius:9px;flex:0 0 auto;position:relative;overflow:hidden;
+    background:linear-gradient(145deg,#5C7C93,#31485A);display:flex;align-items:center;justify-content:center;color:#E8EFF4}
+  .cover svg{width:17px;height:17px;opacity:.9}
+  .meta{display:flex;flex-direction:column;gap:2px;min-width:0}
+  .meta b{font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .meta i{font-size:11.5px;font-style:normal;color:#6E7783}
+  .cc.dark .meta i{color:#9AA2AC}
+  .ctl{margin-left:auto;display:flex;align-items:center;gap:9px;color:#3B444E}
+  .cc.dark .ctl{color:#D3D8DE}
+  .ctl svg{width:15px;height:15px;display:block}
+  .ctl .pp{width:17px;height:17px}
+  .mis{font-size:12px;color:#7A838F;margin:0 6px;height:40px;display:flex;align-items:center}
+
+  .lab{font-size:12px;color:var(--txt3);margin-bottom:9px}
+  .lab b{color:var(--txt);font-weight:600;font-size:12.5px}
+  .duo{display:flex;gap:44px;flex-wrap:wrap;align-items:flex-start}
+  .stage{width:400px;height:404px;border-radius:14px;position:relative;overflow:hidden;
+    display:flex;align-items:center;justify-content:center;
+    box-shadow:0 14px 36px rgba(15,23,35,.16),0 0 0 1px rgba(15,23,35,.06)}
+  .stage .cc{position:relative;z-index:2}
+
+  table.memo{max-width:900px;border-collapse:collapse;font-size:12.5px;margin:6px 0 0}
+  table.memo td{padding:9px 18px 9px 0;border-bottom:1px solid #E3E6EB;vertical-align:top;color:var(--txt2);line-height:1.62}
+  table.memo td:first-child{color:var(--txt);font-weight:600;width:150px;white-space:nowrap}
+</style>
+</head>
+<body>
+
+<h1>Winova · 菜单栏系统菜单 + 控制中心 v1</h1>
+<p class="lede">
+  左上角只有一段文字：<b>前台应用名</b>；切到桌面时它变成「Winova」。点它出菜单，菜单最后一组永远是系统电源项。
+  控制中心 322 宽，<b>一种材质 + 发丝分隔</b>，不做 Windows 那种彩色胶囊格，彩色只出现在“开”这一个状态上。
+</p>
+
+<h2 style="border:0;padding-top:0;margin-top:30px">01 · 左上角</h2>
+
+<div class="wp" style="width:1160px;height:352px">
+  <div class="bar">
+    <span class="app">Winova</span>
+    <span class="grow"></span>
+    <span class="clock">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 6.2a12 12 0 0 1 16 0M4.8 9.4a8 8 0 0 1 10.4 0M7.6 12.6a4 4 0 0 1 4.8 0"/><circle cx="10" cy="15.6" r="1.1" fill="currentColor" stroke="none"/></svg>
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.6" y="6" width="12.6" height="8" rx="1.6"/><path d="M17.4 8.6v2.8"/></svg>
+      周三 12:32
+    </span>
+  </div>
+
+  <div class="menu">
+    <div class="mi">关于 Winova</div>
+    <div class="mi">设置…<span class="k">Ctrl + ,</span></div>
+    <div class="sep"></div>
+    <div class="mi">睡眠</div>
+    <div class="mi">重新启动…</div>
+    <div class="mi">关机…</div>
+    <div class="sep"></div>
+    <div class="mi">任务管理器</div>
+    <div class="mi">锁定屏幕<span class="k">Ctrl + Alt + Del</span></div>
+  </div>
+</div>
+<p class="cap"><b>桌面状态</b>　没有前台应用，这段文字就是 Winova 本身。不再有第二个标志，也不加“Winova + 图标”两件套。</p>
+
+<h2>02 · 有前台应用时，同一个位置换成应用名</h2>
+
+<div class="wp" style="width:1160px;height:352px">
+  <div class="bar">
+    <span class="app">Windows Terminal</span>
+    <span class="grow"></span>
+    <span class="clock">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 6.2a12 12 0 0 1 16 0M4.8 9.4a8 8 0 0 1 10.4 0M7.6 12.6a4 4 0 0 1 4.8 0"/><circle cx="10" cy="15.6" r="1.1" fill="currentColor" stroke="none"/></svg>
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.6" y="6" width="12.6" height="8" rx="1.6"/><path d="M17.4 8.6v2.8"/></svg>
+      周三 12:32
+    </span>
+  </div>
+
+  <div class="menu">
+    <div class="mi hot">打开</div>
+    <div class="mi">在文件夹中显示</div>
+    <div class="sep"></div>
+    <div class="mi">固定到程序坞</div>
+    <div class="mi">退出 Windows Terminal</div>
+    <div class="sep"></div>
+    <div class="mi">电源<span class="ch"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M7.6 4.4 12.4 10l-4.8 5.6"/></svg></span></div>
+    <div class="mi">锁定屏幕</div>
+  </div>
+</div>
+<p class="cap"><b>应用状态</b>　上半是这台应用能做的动作，跟 dock 右键同一份清单；下半把电源收成一级菜单，避免每次多三行。</p>
+
+<h2>03 · 控制中心</h2>
+
+<div class="duo">
+  <div>
+    <div class="lab"><b>浅色</b>　322 × 312</div>
+    <div class="stage" style="background:linear-gradient(155deg,#8FA6B4,#425A69)">
+      <div class="cc" id="cc-light">
+        <div class="row2">
+          <span class="ic"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 6.2a12 12 0 0 1 16 0M4.8 9.4a8 8 0 0 1 10.4 0M7.6 12.6a4 4 0 0 1 4.8 0"/><circle cx="10" cy="15.6" r="1.1" fill="currentColor" stroke="none"/></svg></span>
+          <div class="stack"><b>Wi-Fi</b><i>Muelle 5G</i></div>
+          <button class="sw on" aria-label="Wi-Fi"></button>
+        </div>
+        <div class="hr"></div>
+        <div class="row2">
+          <span class="ic"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 2.4v15.2M10 2.4 14 6l-8 7.4M10 17.6 14 14 6 6.6"/></svg></span>
+          <div class="stack"><b>蓝牙</b><i>已关闭</i></div>
+          <button class="sw" aria-label="蓝牙"></button>
+        </div>
+        <div class="hr"></div>
+        <div class="row1">
+          <span class="ic s15"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="3.6"/><path d="M10 1.6v2.2M10 16.2v2.2M1.6 10h2.2M16.2 10h2.2M4.1 4.1l1.6 1.6M14.3 14.3l1.6 1.6M15.9 4.1l-1.6 1.6M5.7 14.3l-1.6 1.6"/></svg></span>
+          <div class="track" data-v="62"><div class="rail"></div><div class="fill"></div><div class="knob"></div></div>
+          <span class="num">62</span>
+        </div>
+        <div class="hr"></div>
+        <div class="row1">
+          <span class="ic s15"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.6 7.8h2.6L10 4.4v11.2L6.2 12.2H3.6z"/><path d="M13.2 7.4a3.6 3.6 0 0 1 0 5.2M15.4 5.2a6.8 6.8 0 0 1 0 9.6"/></svg></span>
+          <div class="track" data-v="34"><div class="rail"></div><div class="fill"></div><div class="knob"></div></div>
+          <span class="num">34</span>
+        </div>
+        <div class="hr"></div>
+        <div class="media">
+          <div class="cover"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M7.4 14.4V5.8l7-1.6v8.4"/><circle cx="5.6" cy="14.6" r="1.8"/><circle cx="12.6" cy="12.8" r="1.8"/></svg></div>
+          <div class="meta"><b>夜航西飞</b><i>Muelle</i></div>
+          <div class="ctl">
+            <svg viewBox="0 0 20 20" fill="currentColor"><path d="M15.2 4.6v10.8L7.6 10z"/><rect x="4.9" y="4.6" width="1.6" height="10.8" rx=".6"/></svg>
+            <svg class="pp" viewBox="0 0 20 20" fill="currentColor"><rect x="6.2" y="4.6" width="2.4" height="10.8" rx=".7"/><rect x="11.4" y="4.6" width="2.4" height="10.8" rx=".7"/></svg>
+            <svg viewBox="0 0 20 20" fill="currentColor"><path d="M4.8 4.6v10.8L12.4 10z"/><rect x="13.5" y="4.6" width="1.6" height="10.8" rx=".6"/></svg>
+          </div>
+        </div>
+        <div class="hr"></div>
+        <div class="row0">
+          <span class="ic s15"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13.4 3.4a6.9 6.9 0 1 0 3.2 11.8A7 7 0 0 1 13.4 3.4z"/></svg></span>
+          <div class="stack"><b style="font-size:12.5px">深色模式</b></div>
+          <button class="sw" aria-label="深色模式"></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div>
+    <div class="lab"><b>深色</b>　同一份食谱，两层 tint</div>
+    <div class="stage" style="background:linear-gradient(155deg,#2B3742,#101820)">
+      <div class="cc dark">
+        <div class="row2">
+          <span class="ic"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 6.2a12 12 0 0 1 16 0M4.8 9.4a8 8 0 0 1 10.4 0M7.6 12.6a4 4 0 0 1 4.8 0"/><circle cx="10" cy="15.6" r="1.1" fill="currentColor" stroke="none"/></svg></span>
+          <div class="stack"><b>Wi-Fi</b><i>Muelle 5G</i></div>
+          <button class="sw on" aria-label="Wi-Fi"></button>
+        </div>
+        <div class="hr"></div>
+        <div class="row2">
+          <span class="ic"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 2.4v15.2M10 2.4 14 6l-8 7.4M10 17.6 14 14 6 6.6"/></svg></span>
+          <div class="stack"><b>蓝牙</b><i>已关闭</i></div>
+          <button class="sw" aria-label="蓝牙"></button>
+        </div>
+        <div class="hr"></div>
+        <div class="row1">
+          <span class="ic s15"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="3.6"/><path d="M10 1.6v2.2M10 16.2v2.2M1.6 10h2.2M16.2 10h2.2M4.1 4.1l1.6 1.6M14.3 14.3l1.6 1.6M15.9 4.1l-1.6 1.6M5.7 14.3l-1.6 1.6"/></svg></span>
+          <div class="track" data-v="62"><div class="rail"></div><div class="fill"></div><div class="knob"></div></div>
+          <span class="num">62</span>
+        </div>
+        <div class="hr"></div>
+        <div class="row1">
+          <span class="ic s15"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.6 7.8h2.6L10 4.4v11.2L6.2 12.2H3.6z"/><path d="M13.2 7.4a3.6 3.6 0 0 1 0 5.2M15.4 5.2a6.8 6.8 0 0 1 0 9.6"/></svg></span>
+          <div class="track" data-v="34"><div class="rail"></div><div class="fill"></div><div class="knob"></div></div>
+          <span class="num">34</span>
+        </div>
+        <div class="hr"></div>
+        <div class="media">
+          <div class="cover"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M7.4 14.4V5.8l7-1.6v8.4"/><circle cx="5.6" cy="14.6" r="1.8"/><circle cx="12.6" cy="12.8" r="1.8"/></svg></div>
+          <div class="meta"><b>夜航西飞</b><i>Muelle</i></div>
+          <div class="ctl">
+            <svg viewBox="0 0 20 20" fill="currentColor"><path d="M15.2 4.6v10.8L7.6 10z"/><rect x="4.9" y="4.6" width="1.6" height="10.8" rx=".6"/></svg>
+            <svg class="pp" viewBox="0 0 20 20" fill="currentColor"><rect x="6.2" y="4.6" width="2.4" height="10.8" rx=".7"/><rect x="11.4" y="4.6" width="2.4" height="10.8" rx=".7"/></svg>
+            <svg viewBox="0 0 20 20" fill="currentColor"><path d="M4.8 4.6v10.8L12.4 10z"/><rect x="13.5" y="4.6" width="1.6" height="10.8" rx=".6"/></svg>
+          </div>
+        </div>
+        <div class="hr"></div>
+        <div class="row0">
+          <span class="ic s15"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13.4 3.4a6.9 6.9 0 1 0 3.2 11.8A7 7 0 0 1 13.4 3.4z"/></svg></span>
+          <div class="stack"><b style="font-size:12.5px">深色模式</b></div>
+          <button class="sw on" aria-label="深色模式"></button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<p class="cap">开关和滑条都能点 —— 左面板右下那个「深色模式」会真的把面板翻成深色，先看看过渡手不手痒。</p>
+
+<h2>04 · 规格</h2>
+<table class="memo">
+  <tr><td>面板</td><td>322 × 312，圆角 18，内边距 12；<code>glass::tint(tone, TEXT_LAYERS)</code> 同一份食谱，深色只是换 tone。</td></tr>
+  <tr><td>行</td><td>连接行 46（两行字），滑条行 44，媒体行 64，深色行 40；行间 0.5px 发丝线，<b>不用内嵌卡片</b>。</td></tr>
+  <tr><td>字号</td><td>标签 13 / 600，副标题 11.5 / 400，数值 11.5 表格数字；全部 Segoe UI Variable Text。</td></tr>
+  <tr><td>颜色</td><td>唯一彩色是“开”：浅色 #2F6FB3、深色 #5B9EE0。滑条填充同色。其余全是玻璃灰。</td></tr>
+  <tr><td>降级</td><td>台机没有 WMI 亮度 → 亮度整行消失，面板高度 268；无媒体在播 → 媒体行消失，高度 247。</td></tr>
+  <tr><td>入口</td><td>菜单栏右侧现有状态图标；左上角不再重复一个控制中心入口。</td></tr>
+</table>
+
+<script>
+document.querySelectorAll('.cc').forEach(function(panel){
+  panel.querySelectorAll('.sw').forEach(function(sw){
+    sw.addEventListener('click', function(){
+      sw.classList.toggle('on');
+      var stack = sw.parentElement.querySelector('.stack');
+      if (stack && /蓝牙/.test(stack.textContent)) {
+        stack.querySelector('i').textContent = sw.classList.contains('on') ? '未连接' : '已关闭';
+      }
+      if (sw.getAttribute('aria-label') === '深色模式') {
+        panel.classList.toggle('dark', sw.classList.contains('on'));
+      }
+    });
+  });
+  panel.querySelectorAll('.track').forEach(function(track){
+    var fill = track.querySelector('.fill'), knob = track.querySelector('.knob');
+    var num = track.parentElement.querySelector('.num');
+    function paint(v){
+      v = Math.max(0, Math.min(100, Math.round(v)));
+      fill.style.width = v + '%';
+      knob.style.left = v + '%';
+      if (num) num.textContent = v;
+    }
+    paint(+track.dataset.v);
+    function set(e){
+      var r = track.getBoundingClientRect();
+      paint((e.clientX - r.left) / r.width * 100);
+    }
+    track.addEventListener('pointerdown', function(e){
+      track.setPointerCapture(e.pointerId); set(e);
+      track.onpointermove = set;
+    });
+    track.addEventListener('pointerup', function(){ track.onpointermove = null; });
+  });
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Winova · 方向 B 预览台</title>
+<style>
+  :root{
+    --ink:#edeeea;
+    --ink-2:#a2a8a2;
+    --ink-3:#6e756f;
+    --line:rgba(255,255,255,.09);
+    --line-soft:rgba(255,255,255,.055);
+    --accent:#3dbba4;
+    --accent-soft:rgba(61,187,164,.12);
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{
+    overflow:hidden;color:var(--ink);background:#151a19;
+    font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  button{font:inherit;color:inherit;border:0;background:none;padding:0}
+
+  .desktop{
+    position:relative;width:1180px;height:820px;margin:0 auto;overflow:hidden;
+    background:
+      radial-gradient(60% 70% at 20% 16%,#2c3a35 0%,transparent 62%),
+      radial-gradient(52% 60% at 82% 24%,#3a3038 0%,transparent 60%),
+      radial-gradient(60% 70% at 60% 96%,#1d2b33 0%,transparent 66%),
+      linear-gradient(150deg,#141a19,#191d20 55%,#131817);
+  }
+  .desktop::before{
+    content:"";position:absolute;inset:-14%;
+    background:
+      radial-gradient(24% 32% at 24% 72%,rgba(96,142,128,.45),transparent 100%),
+      radial-gradient(20% 28% at 80% 18%,rgba(146,112,126,.32),transparent 100%),
+      radial-gradient(28% 32% at 62% 90%,rgba(86,118,146,.30),transparent 100%);
+    filter:blur(34px);
+  }
+
+  .win{
+    position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+    width:1000px;height:680px;border-radius:13px;overflow:hidden;
+    background:linear-gradient(180deg,rgba(27,30,31,.92),rgba(20,23,24,.90));
+    -webkit-backdrop-filter:blur(50px) saturate(1.15);
+    backdrop-filter:blur(50px) saturate(1.15);
+    border:1px solid rgba(255,255,255,.13);
+    box-shadow:
+      0 34px 100px rgba(0,0,0,.55),
+      0 10px 28px rgba(0,0,0,.35),
+      inset 0 1px 0 rgba(255,255,255,.07);
+  }
+  .title{position:relative;display:flex;align-items:center;height:44px;padding-left:18px}
+  .brand{display:flex;align-items:center;gap:8px;font-size:12px}
+  .brand svg{color:var(--ink);opacity:.9}
+  .brand .name{font-weight:600}
+  .brand .slash{color:var(--ink-3)}
+  .brand .dim{color:var(--ink-2)}
+  .captions{position:absolute;top:0;right:0;display:flex;height:44px}
+  .cap{display:grid;place-items:center;width:46px;height:44px;color:var(--ink-2)}
+  .cap:hover{background:rgba(255,255,255,.07);color:var(--ink)}
+  .cap.close:hover{background:#c42b1c;color:#fff}
+
+  .body{display:grid;grid-template-columns:68px 372px 1fr;height:calc(100% - 44px)}
+
+  .rail{display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 0;border-right:1px solid var(--line);background:rgba(255,255,255,.018)}
+  .rail button{position:relative;display:flex;flex-direction:column;align-items:center;gap:5px;width:56px;height:52px;justify-content:center;border-radius:8px;color:var(--ink-3);font-size:9.5px}
+  .rail button svg{opacity:.85}
+  .rail button:hover{background:rgba(255,255,255,.05);color:var(--ink-2)}
+  .rail button.on{color:var(--ink);background:rgba(61,187,164,.10)}
+  .rail button.on svg{color:var(--accent);opacity:1}
+  .rail button.on::before{content:"";position:absolute;left:-6px;top:14px;bottom:14px;width:2px;border-radius:2px;background:var(--accent)}
+
+  .panel{padding:22px 24px 18px;border-right:1px solid var(--line);overflow:hidden}
+  .head h1{margin:0;font-family:"Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI",sans-serif;font-size:23px;font-weight:600;letter-spacing:-.015em;line-height:1.2}
+  .head p{margin:5px 0 0;font-size:11.5px;color:var(--ink-2);line-height:1.5}
+
+  .group{margin-top:17px}
+  .group h2{display:flex;align-items:center;gap:9px;margin:0 0 1px;font-size:10.5px;font-weight:600;color:var(--ink-3)}
+  .group h2::after{content:"";flex:1;height:1px;background:var(--line-soft)}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:14px;min-height:45px;border-bottom:1px solid var(--line-soft)}
+  .row:last-child{border-bottom:0}
+  .row.sub{padding-left:12px}
+  .label{font-size:12.5px;line-height:1.3;color:var(--ink)}
+  .hint{margin-top:2px;font-size:10.5px;color:var(--ink-3);line-height:1.4}
+  .control{display:flex;align-items:center;gap:7px;flex:none}
+
+  .toggle{position:relative;flex:none;width:38px;height:21px;border-radius:11px;background:rgba(255,255,255,.16)}
+  .toggle::after{content:"";position:absolute;top:2px;left:2px;width:17px;height:17px;border-radius:50%;background:#f4f5f1;box-shadow:0 1px 2px rgba(0,0,0,.4)}
+  .toggle[data-on="true"]{background:var(--accent)}
+  .toggle[data-on="true"]::after{transform:translateX(17px)}
+
+  .slider{appearance:none;width:146px;height:4px;border-radius:2px;margin:0;
+    background:linear-gradient(90deg,var(--accent) 0 var(--v),rgba(255,255,255,.14) var(--v) 100%)}
+  .slider::-webkit-slider-thumb{appearance:none;width:15px;height:15px;border-radius:50%;background:#f4f5f1;border:1px solid rgba(0,0,0,.2);box-shadow:0 1px 3px rgba(0,0,0,.4)}
+  .edge{font-size:10px;color:var(--ink-3)}
+  .value{min-width:30px;text-align:right;font-size:10px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+
+  .modes{display:grid;grid-template-columns:1fr 1fr;gap:7px;padding:10px 0 4px}
+  .mode{display:flex;align-items:center;gap:9px;height:50px;padding:0 9px;border-radius:8px;border:1px solid var(--line);background:rgba(255,255,255,.025);font-size:11.5px;color:var(--ink-2)}
+  .mode.on{border-color:rgba(61,187,164,.65);background:var(--accent-soft);color:var(--ink);box-shadow:inset 0 0 0 1px rgba(61,187,164,.18)}
+  .sw{position:relative;flex:none;width:30px;height:22px;border-radius:5px;overflow:hidden;border:1px solid rgba(255,255,255,.14)}
+  .sw.system{background:linear-gradient(135deg,#cfdcd1,#ded4df 60%,#c6d4d6)}
+  .sw.system::after{content:"";position:absolute;left:4px;right:4px;bottom:3px;height:8px;border-radius:3px;background:rgba(255,255,255,.62);box-shadow:0 1px 2px rgba(0,0,0,.18)}
+  .sw.dark{background:#17191a}
+  .sw.light{background:#f1f1ee}
+  .sw.solid{background:#2c2f2f}
+
+  .reset-row{display:flex;align-items:center;justify-content:space-between;margin-top:16px;color:var(--ink-3);font-size:10.5px}
+  .reset{color:var(--ink-2);font-size:11px}
+  .reset:hover{color:var(--ink)}
+
+  .stage-wrap{display:flex;flex-direction:column;gap:9px;padding:22px 26px 16px 10px;min-width:0}
+  .stage{
+    position:relative;flex:1;border-radius:11px;overflow:hidden;border:1px solid rgba(255,255,255,.15);
+    background:
+      radial-gradient(56% 62% at 26% 22%,#dfe9dc 0%,transparent 64%),
+      radial-gradient(46% 56% at 82% 28%,#e5d6de 0%,transparent 62%),
+      radial-gradient(60% 62% at 68% 88%,#cfdcda 0%,transparent 64%),
+      linear-gradient(160deg,#c9d7cd 0%,#d8d9df 52%,#c2d0cd 100%);
+    box-shadow:inset 0 0 0 1px rgba(255,255,255,.28),0 18px 40px rgba(0,0,0,.35);
+  }
+  .stage::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.04),transparent 30%);pointer-events:none}
+
+  .mini-bar{position:absolute;top:0;left:0;right:0;height:26px;display:flex;align-items:center;justify-content:space-between;padding:0 12px;background:rgba(250,250,247,.58);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border-bottom:1px solid rgba(255,255,255,.35);color:#2c3331;font-size:8px}
+  .mini-bar .left{display:flex;align-items:center;gap:5px;font-weight:600}
+  .mini-bar .right{display:flex;align-items:center;gap:8px;opacity:.75}
+  .mini-bar .right i{width:3px;height:3px;border-radius:50%;background:#2c3331;opacity:.5}
+
+  .mini-win{position:absolute;left:34px;top:74px;width:218px;height:142px;border-radius:8px;overflow:hidden;background:rgba(251,251,248,.58);-webkit-backdrop-filter:blur(18px) saturate(1.2);backdrop-filter:blur(18px) saturate(1.2);border:1px solid rgba(255,255,255,.55);box-shadow:0 14px 34px rgba(24,32,28,.22)}
+  .mini-title{display:flex;align-items:center;gap:4px;height:20px;padding:0 8px;font-size:7px;color:#3a423f;border-bottom:1px solid rgba(22,24,23,.08)}
+  .mini-title .app{width:9px;height:9px;border:1px solid currentColor;border-radius:2px;opacity:.5}
+  .mini-title .x{margin-left:auto;opacity:.5;font-size:8px}
+  .mini-lines{padding:10px 12px}
+  .mini-lines span{display:block;height:4px;border-radius:2px;background:rgba(22,24,23,.12);margin-bottom:6px}
+  .mini-lines span:nth-child(1){width:62%;background:rgba(22,24,23,.22)}
+  .mini-lines span:nth-child(2){width:88%}
+  .mini-lines span:nth-child(3){width:74%}
+  .mini-win.second{left:auto;right:28px;top:124px;width:150px;height:104px;opacity:.92}
+  .mini-win.second .mini-lines{padding:9px 10px}
+  .mini-win.second .mini-lines span{height:3px;margin-bottom:5px}
+
+  .mini-dock{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);display:flex;align-items:center;gap:6px;height:46px;padding:0 9px;border-radius:14px;background:rgba(250,250,247,.55);-webkit-backdrop-filter:blur(18px) saturate(1.3);backdrop-filter:blur(18px) saturate(1.3);border:1px solid rgba(255,255,255,.6);box-shadow:0 10px 26px rgba(24,32,28,.18)}
+  .mini-tile{position:relative;display:grid;place-items:center;width:29px;height:29px;border-radius:8px;background:rgba(255,255,255,.55);box-shadow:inset 0 0 0 1px rgba(0,0,0,.05);color:#3f4a47}
+  .mini-tile svg{width:17px;height:17px}
+  .mini-tile.c1{color:#996a30}.mini-tile.c2{color:#2f6f9a}.mini-tile.c4{color:#9a3f52}.mini-tile.c5{color:#3f7a4b}.mini-tile.c6{color:#5d4f8a}
+  .mini-tile .d{position:absolute;left:50%;bottom:-4px;transform:translateX(-50%);width:2.6px;height:2.6px;border-radius:50%;background:#3b4642;opacity:.6}
+
+  .caption{display:flex;align-items:center;justify-content:space-between;color:var(--ink-3);font-size:10px}
+  .caption .live{display:flex;align-items:center;gap:6px;color:var(--ink-2)}
+  .caption .live i{width:5px;height:5px;border-radius:50%;background:var(--accent)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-logo" viewBox="0 0 20 20">
+    <rect x="2.5" y="5.5" width="10" height="9" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.4" opacity=".45"/>
+    <rect x="7" y="3" width="10.5" height="9.5" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.4"/>
+  </symbol>
+  <symbol id="i-dock" viewBox="0 0 18 18">
+    <rect x="2" y="7.5" width="14" height="8" rx="4" fill="none" stroke="currentColor" stroke-width="1.4"/>
+    <circle cx="6" cy="11.5" r="1" fill="currentColor"/><circle cx="9" cy="11.5" r="1" fill="currentColor"/><circle cx="12" cy="11.5" r="1" fill="currentColor"/>
+  </symbol>
+  <symbol id="i-window" viewBox="0 0 18 18">
+    <rect x="2.5" y="3" width="13" height="12" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.4"/>
+    <path d="M2.5 6.5h13" stroke="currentColor" stroke-width="1.4"/>
+  </symbol>
+  <symbol id="i-bar" viewBox="0 0 18 18">
+    <path d="M2 4.5h14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+    <rect x="2" y="7.5" width="14" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/>
+    <circle cx="12.5" cy="4.5" r="1.1" fill="currentColor"/>
+  </symbol>
+  <symbol id="i-sliders" viewBox="0 0 18 18">
+    <path d="M2.5 4.5h13M2.5 9h13M2.5 13.5h13" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+    <circle cx="6" cy="4.5" r="1.8" fill="#1b1e1f" stroke="currentColor" stroke-width="1.3"/>
+    <circle cx="12" cy="9" r="1.8" fill="#1b1e1f" stroke="currentColor" stroke-width="1.3"/>
+    <circle cx="7.5" cy="13.5" r="1.8" fill="#1b1e1f" stroke="currentColor" stroke-width="1.3"/>
+  </symbol>
+  <symbol id="i-folder" viewBox="0 0 20 20">
+    <path d="M2.5 6.2c0-.9.7-1.6 1.6-1.6h3l1.5 1.8h7.3c.9 0 1.6.7 1.6 1.6v6.4c0 .9-.7 1.6-1.6 1.6H4.1c-.9 0-1.6-.7-1.6-1.6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-globe" viewBox="0 0 20 20">
+    <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.4"/>
+    <ellipse cx="10" cy="10" rx="3.2" ry="7" fill="none" stroke="currentColor" stroke-width="1.4"/>
+    <path d="M3 10h14" stroke="currentColor" stroke-width="1.4"/>
+  </symbol>
+  <symbol id="i-term" viewBox="0 0 20 20">
+    <rect x="2.5" y="3.5" width="15" height="13" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.4"/>
+    <path d="M6 8l3 2-3 2M10.5 12.5h4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-play" viewBox="0 0 20 20">
+    <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.4"/>
+    <path d="M8.4 7.2l4.6 2.8-4.6 2.8z" fill="currentColor"/>
+  </symbol>
+  <symbol id="i-chat" viewBox="0 0 20 20">
+    <path d="M3 7c0-1.4 1.1-2.5 2.5-2.5h9c1.4 0 2.5 1.1 2.5 2.5v5c0 1.4-1.1 2.5-2.5 2.5H8.5L5 17v-2.6C3.8 14 3 12.9 3 11.6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-brush" viewBox="0 0 20 20">
+    <path d="M12.5 3.5l4 4-7 7-4.5.5.5-4.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+    <path d="M5.5 11.5c-1.3.2-2 1.1-2 2.6 0 .7-.3 1.2-.9 1.6 1.2.6 2.3.8 3.4.4 1.3-.5 1.8-1.6 1.6-2.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+  </symbol>
+</svg>
+
+<div class="desktop">
+  <section class="win" aria-label="Winova 设置">
+    <header class="title">
+      <div class="brand">
+        <svg width="17" height="17"><use href="#i-logo"/></svg>
+        <span class="name">Winova</span><span class="slash">/</span><span class="dim">设置</span>
+      </div>
+      <div class="captions">
+        <button class="cap" aria-label="最小化"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 5h6" stroke="currentColor" stroke-width="1"/></svg></button>
+        <button class="cap" aria-label="最大化"><svg width="10" height="10" viewBox="0 0 10 10"><rect x="2.2" y="2.2" width="5.6" height="5.6" rx=".6" fill="none" stroke="currentColor" stroke-width="1"/></svg></button>
+        <button class="cap close" aria-label="关闭"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M2.3 2.3l5.4 5.4M7.7 2.3L2.3 7.7" stroke="currentColor" stroke-width="1"/></svg></button>
+      </div>
+    </header>
+
+    <div class="body">
+      <aside class="rail">
+        <button class="on"><svg width="18" height="18"><use href="#i-dock"/></svg>程序坞</button>
+        <button><svg width="18" height="18"><use href="#i-window"/></svg>窗口</button>
+        <button><svg width="18" height="18"><use href="#i-bar"/></svg>菜单栏</button>
+        <button><svg width="18" height="18"><use href="#i-sliders"/></svg>系统</button>
+      </aside>
+
+      <main class="panel">
+        <div class="head">
+          <h1>程序坞</h1>
+          <p>右侧是实时预览。拖动浓度，程序坞与菜单栏会一起变化。</p>
+        </div>
+
+        <section class="group">
+          <h2>尺寸与放大</h2>
+          <div class="row">
+            <div class="label">大小</div>
+            <div class="control">
+              <span class="edge">小</span>
+              <input class="slider" type="range" min="0" max="100" value="34" style="--v:34%" aria-label="大小">
+              <span class="edge">大</span>
+            </div>
+          </div>
+          <div class="row">
+            <div class="label">放大</div>
+            <div class="toggle" data-on="true" aria-hidden="true"></div>
+          </div>
+          <div class="row sub">
+            <div class="label">放大尺寸</div>
+            <div class="control">
+              <span class="edge">小</span>
+              <input class="slider" type="range" min="0" max="100" value="62" style="--v:62%" aria-label="放大尺寸">
+              <span class="edge">大</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="group">
+          <h2>外观</h2>
+          <div class="modes">
+            <div class="mode on"><span class="sw system"></span>毛玻璃</div>
+            <div class="mode"><span class="sw dark"></span>深色</div>
+            <div class="mode"><span class="sw light"></span>浅色</div>
+            <div class="mode"><span class="sw solid"></span>纯色</div>
+          </div>
+          <div class="row">
+            <div class="label">底色浓度</div>
+            <div class="control">
+              <input class="slider" type="range" min="0" max="100" value="72" style="--v:72%" aria-label="底色浓度">
+              <span class="value">72%</span>
+            </div>
+          </div>
+        </section>
+
+        <div class="reset-row">
+          <span>所有更改即时生效</span>
+          <button class="reset">恢复默认设置</button>
+        </div>
+      </main>
+
+      <div class="stage-wrap">
+        <div class="stage" aria-label="程序坞与菜单栏预览">
+          <div class="mini-bar">
+            <div class="left"><svg width="9" height="9" style="color:#2c3331"><use href="#i-logo"/></svg>Winova</div>
+            <div class="right"><span>EN</span><span>11月17日 周二</span><span>22:10</span></div>
+          </div>
+          <div class="mini-win">
+            <div class="mini-title"><span class="app"></span><span style="margin-left:4px">文稿 — 编辑</span><span class="x">×</span></div>
+            <div class="mini-lines"><span></span><span></span><span></span></div>
+          </div>
+          <div class="mini-win second">
+            <div class="mini-title"><span class="app"></span><span style="margin-left:4px">设置</span><span class="x">×</span></div>
+            <div class="mini-lines"><span></span><span></span><span></span></div>
+          </div>
+          <div class="mini-dock">
+            <span class="mini-tile c1"><svg><use href="#i-folder"/></svg><span class="d"></span></span>
+            <span class="mini-tile c2"><svg><use href="#i-globe"/></svg><span class="d"></span></span>
+            <span class="mini-tile"><svg><use href="#i-term"/></svg></span>
+            <span class="mini-tile c4"><svg><use href="#i-play"/></svg><span class="d"></span></span>
+            <span class="mini-tile c5"><svg><use href="#i-chat"/></svg></span>
+            <span class="mini-tile c6"><svg><use href="#i-brush"/></svg></span>
+            <span class="mini-tile"><svg><use href="#i-sliders"/></svg></span>
+          </div>
+        </div>
+        <div class="caption">
+          <span class="live"><i></i>实时预览</span>
+          <span>浅色桌面，浓度 72%</span>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+</body>
+</html>

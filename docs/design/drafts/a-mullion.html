@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Winova · 方向 A 窗格</title>
+<style>
+  :root{
+    --ink:#161817;
+    --ink-2:#5f635f;
+    --ink-3:#8a8d89;
+    --paper:rgba(250,250,247,.90);
+    --line:rgba(22,24,23,.10);
+    --line-soft:rgba(22,24,23,.055);
+    --accent:#0e7c6b;
+    --accent-soft:rgba(14,124,107,.10);
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0}
+  body{
+    overflow:hidden;
+    color:var(--ink);
+    background:#c9d3cc;
+    font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  button{font:inherit;color:inherit;border:0;background:none;padding:0}
+
+  .desktop{
+    position:relative;width:1180px;height:820px;margin:0 auto;overflow:hidden;
+    background:
+      radial-gradient(70% 80% at 16% 12%,rgba(255,255,255,.85),transparent 60%),
+      radial-gradient(52% 64% at 84% 20%,#d9e7dd 0%,transparent 62%),
+      radial-gradient(60% 70% at 72% 88%,#e5d9ce 0%,transparent 62%),
+      linear-gradient(155deg,#c6d5ca 0%,#d9dde4 48%,#c2d1ce 100%);
+  }
+  .desktop::before{
+    content:"";position:absolute;inset:-12%;
+    background:
+      radial-gradient(26% 34% at 22% 70%,rgba(120,160,131,.55),transparent 100%),
+      radial-gradient(22% 30% at 78% 16%,rgba(198,160,138,.42),transparent 100%),
+      radial-gradient(30% 34% at 58% 96%,rgba(110,142,164,.32),transparent 100%);
+    filter:blur(32px);
+  }
+
+  .win{
+    position:absolute;left:50%;top:40px;transform:translateX(-50%);
+    width:920px;height:700px;border-radius:13px;overflow:hidden;
+    background:linear-gradient(180deg,rgba(251,251,248,.92),rgba(245,245,242,.87));
+    -webkit-backdrop-filter:blur(44px) saturate(1.2);
+    backdrop-filter:blur(44px) saturate(1.2);
+    border:1px solid rgba(255,255,255,.55);
+    box-shadow:
+      0 30px 90px rgba(18,24,20,.30),
+      0 8px 26px rgba(18,24,20,.16),
+      0 0 0 1px rgba(20,24,21,.18);
+  }
+  .win::after{
+    content:"";position:absolute;inset:9px;border-radius:7px;
+    border:1px solid rgba(22,24,23,.07);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.65);
+    pointer-events:none;
+  }
+  .title{position:relative;display:flex;align-items:center;height:46px;padding-left:18px}
+  .brand{display:flex;align-items:center;gap:8px;font-size:12px}
+  .brand svg{color:var(--ink);opacity:.85}
+  .brand .name{font-weight:600}
+  .brand .slash{color:var(--ink-3)}
+  .brand .dim{color:var(--ink-2)}
+  .captions{position:absolute;top:0;right:0;display:flex;height:46px}
+  .cap{display:grid;place-items:center;width:46px;height:46px;color:var(--ink-2)}
+  .cap:hover{background:rgba(0,0,0,.05)}
+  .cap.close:hover{background:#c42b1c;color:#fff}
+
+  .body{display:grid;grid-template-columns:224px 1fr;height:calc(100% - 46px)}
+  .nav{display:flex;flex-direction:column;padding:16px 0 14px;border-right:1px solid var(--line);background:rgba(255,255,255,.16)}
+  .nav button{
+    position:relative;display:flex;align-items:center;gap:10px;
+    width:100%;height:38px;padding:0 18px;font-size:12.5px;color:var(--ink-2);text-align:left;
+  }
+  .nav button svg{flex:none;opacity:.8}
+  .nav button:hover{background:rgba(0,0,0,.035);color:var(--ink)}
+  .nav button.on{
+    color:var(--ink);font-weight:600;
+    background:linear-gradient(90deg,var(--accent-soft),rgba(14,124,107,0) 72%);
+  }
+  .nav button.on::before{
+    content:"";position:absolute;left:0;top:9px;bottom:9px;width:2px;border-radius:0 2px 2px 0;
+    background:var(--accent);
+  }
+  .nav button.on svg{color:var(--accent);opacity:1}
+  .nav-foot{margin-top:auto;padding:0 18px;color:var(--ink-3);font-size:10.5px;line-height:1.6}
+  .live{display:flex;align-items:center;gap:6px}
+  .live i{width:5px;height:5px;border-radius:50%;background:var(--accent)}
+  .version{margin-top:5px;font-variant-numeric:tabular-nums}
+
+  .content{overflow:hidden;padding:23px 36px 18px}
+  .head h1{margin:0;font-family:"Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI",sans-serif;font-size:26px;font-weight:600;letter-spacing:-.02em;line-height:1.15}
+  .head p{margin:6px 0 0;font-size:12px;color:var(--ink-2)}
+
+  .group{margin-top:21px}
+  .group h2{display:flex;align-items:center;gap:10px;margin:0 0 1px;font-size:11.5px;font-weight:600;color:var(--ink-3)}
+  .group h2::after{content:"";flex:1;height:1px;background:var(--line-soft)}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:18px;min-height:46px;border-bottom:1px solid var(--line-soft)}
+  .row:last-child{border-bottom:0}
+  .row.sub{padding-left:14px}
+  .label{font-size:12.5px;line-height:1.3}
+  .hint{margin-top:2px;font-size:10.5px;color:var(--ink-3);line-height:1.4}
+  .control{display:flex;align-items:center;gap:8px;flex:none}
+
+  .toggle{position:relative;flex:none;width:38px;height:21px;border-radius:11px;background:rgba(22,24,23,.16);transition:background .16s}
+  .toggle::after{content:"";position:absolute;top:2px;left:2px;width:17px;height:17px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.28);transition:transform .16s}
+  .toggle[data-on="true"]{background:var(--accent)}
+  .toggle[data-on="true"]::after{transform:translateX(17px)}
+  .toggle.disabled{opacity:.35}
+
+  .slider{appearance:none;width:152px;height:4px;border-radius:2px;margin:0;
+    background:linear-gradient(90deg,var(--accent) 0 var(--v),rgba(22,24,23,.14) var(--v) 100%)}
+  .slider::-webkit-slider-thumb{appearance:none;width:16px;height:16px;border-radius:50%;background:#fff;border:1px solid rgba(22,24,23,.18);box-shadow:0 1px 3px rgba(0,0,0,.22)}
+  .edge{font-size:10.5px;color:var(--ink-3)}
+  .value{min-width:32px;font-size:10.5px;color:var(--ink-2);font-variant-numeric:tabular-nums;text-align:right}
+
+  .modes{display:flex;align-items:center;gap:4px}
+  .modes button{position:relative;padding:5px 10px 7px;font-size:12px;color:var(--ink-2);border-radius:4px}
+  .modes button:hover{color:var(--ink);background:rgba(0,0,0,.035)}
+  .modes button.on{color:var(--ink);font-weight:600}
+  .modes button.on::after{content:"";position:absolute;left:10px;right:10px;bottom:1px;height:2px;border-radius:2px;background:var(--accent)}
+
+  .dock{
+    position:absolute;left:50%;bottom:14px;transform:translateX(-50%);
+    display:flex;align-items:center;gap:9px;height:54px;padding:0 12px;border-radius:16px;
+    background:rgba(250,250,248,.52);
+    -webkit-backdrop-filter:blur(24px) saturate(1.3);
+    backdrop-filter:blur(24px) saturate(1.3);
+    border:1px solid rgba(255,255,255,.55);
+    box-shadow:0 12px 34px rgba(20,26,22,.18);
+  }
+  .tile{display:grid;place-items:center;width:34px;height:34px;border-radius:9px;background:rgba(255,255,255,.55);color:#3c4744;box-shadow:0 1px 0 rgba(255,255,255,.65),inset 0 0 0 1px rgba(0,0,0,.05)}
+  .tile.c1{color:#9a6a2f}.tile.c2{color:#2f6f9a}.tile.c3{color:#3c4744}.tile.c4{color:#9a3f52}.tile.c5{color:#3f7a4b}.tile.c6{color:#5d4f8a}
+  .dock .sep{width:1px;height:24px;background:rgba(22,24,23,.12);margin:0 2px}
+  .dot{position:absolute;bottom:-5px;left:50%;transform:translateX(-50%);width:3px;height:3px;border-radius:50%;background:var(--ink-2);opacity:.55}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-logo" viewBox="0 0 20 20">
+    <rect x="2.5" y="5.5" width="10" height="9" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.4" opacity=".45"/>
+    <rect x="7" y="3" width="10.5" height="9.5" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.4"/>
+  </symbol>
+  <symbol id="i-dock" viewBox="0 0 18 18">
+    <rect x="2" y="7.5" width="14" height="8" rx="4" fill="none" stroke="currentColor" stroke-width="1.4"/>
+    <circle cx="6" cy="11.5" r="1" fill="currentColor"/><circle cx="9" cy="11.5" r="1" fill="currentColor"/><circle cx="12" cy="11.5" r="1" fill="currentColor"/>
+  </symbol>
+  <symbol id="i-window" viewBox="0 0 18 18">
+    <rect x="2.5" y="3" width="13" height="12" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.4"/>
+    <path d="M2.5 6.5h13" stroke="currentColor" stroke-width="1.4"/>
+  </symbol>
+  <symbol id="i-bar" viewBox="0 0 18 18">
+    <path d="M2 4.5h14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+    <rect x="2" y="7.5" width="14" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/>
+    <circle cx="12.5" cy="4.5" r="1.1" fill="currentColor"/>
+  </symbol>
+  <symbol id="i-sliders" viewBox="0 0 18 18">
+    <path d="M2.5 4.5h13M2.5 9h13M2.5 13.5h13" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+    <circle cx="6" cy="4.5" r="1.8" fill="#fff" stroke="currentColor" stroke-width="1.3"/>
+    <circle cx="12" cy="9" r="1.8" fill="#fff" stroke="currentColor" stroke-width="1.3"/>
+    <circle cx="7.5" cy="13.5" r="1.8" fill="#fff" stroke="currentColor" stroke-width="1.3"/>
+  </symbol>
+  <symbol id="i-folder" viewBox="0 0 20 20">
+    <path d="M2.5 6.2c0-.9.7-1.6 1.6-1.6h3l1.5 1.8h7.3c.9 0 1.6.7 1.6 1.6v6.4c0 .9-.7 1.6-1.6 1.6H4.1c-.9 0-1.6-.7-1.6-1.6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-globe" viewBox="0 0 20 20">
+    <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.4"/>
+    <ellipse cx="10" cy="10" rx="3.2" ry="7" fill="none" stroke="currentColor" stroke-width="1.4"/>
+    <path d="M3 10h14" stroke="currentColor" stroke-width="1.4"/>
+  </symbol>
+  <symbol id="i-term" viewBox="0 0 20 20">
+    <rect x="2.5" y="3.5" width="15" height="13" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.4"/>
+    <path d="M6 8l3 2-3 2M10.5 12.5h4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-play" viewBox="0 0 20 20">
+    <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.4"/>
+    <path d="M8.4 7.2l4.6 2.8-4.6 2.8z" fill="currentColor"/>
+  </symbol>
+  <symbol id="i-chat" viewBox="0 0 20 20">
+    <path d="M3 7c0-1.4 1.1-2.5 2.5-2.5h9c1.4 0 2.5 1.1 2.5 2.5v5c0 1.4-1.1 2.5-2.5 2.5H8.5L5 17v-2.6C3.8 14 3 12.9 3 11.6z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-brush" viewBox="0 0 20 20">
+    <path d="M12.5 3.5l4 4-7 7-4.5.5.5-4.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+    <path d="M5.5 11.5c-1.3.2-2 1.1-2 2.6 0 .7-.3 1.2-.9 1.6 1.2.6 2.3.8 3.4.4 1.3-.5 1.8-1.6 1.6-2.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-gear" viewBox="0 0 20 20">
+    <circle cx="10" cy="10" r="2.6" fill="none" stroke="currentColor" stroke-width="1.4"/>
+    <path d="M10 2.8v1.7M10 15.5v1.7M17.2 10h-1.7M4.5 10H2.8M15.1 4.9l-1.2 1.2M6.1 13.9l-1.2 1.2M15.1 15.1l-1.2-1.2M6.1 6.1L4.9 4.9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="i-trash" viewBox="0 0 20 20">
+    <path d="M4 6h12M8 6V4.2h4V6M5.5 6l.7 10.2c0 .7.6 1.3 1.3 1.3h5c.7 0 1.3-.6 1.3-1.3L14.5 6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+  </symbol>
+</svg>
+
+<div class="desktop">
+  <section class="win" aria-label="Winova 设置">
+    <header class="title">
+      <div class="brand">
+        <svg width="17" height="17"><use href="#i-logo"/></svg>
+        <span class="name">Winova</span><span class="slash">/</span><span class="dim">设置</span>
+      </div>
+      <div class="captions">
+        <button class="cap" aria-label="最小化"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 5h6" stroke="currentColor" stroke-width="1"/></svg></button>
+        <button class="cap" aria-label="最大化"><svg width="10" height="10" viewBox="0 0 10 10"><rect x="2.2" y="2.2" width="5.6" height="5.6" rx=".6" fill="none" stroke="currentColor" stroke-width="1"/></svg></button>
+        <button class="cap close" aria-label="关闭"><svg width="10" height="10" viewBox="0 0 10 10"><path d="M2.3 2.3l5.4 5.4M7.7 2.3L2.3 7.7" stroke="currentColor" stroke-width="1"/></svg></button>
+      </div>
+    </header>
+
+    <div class="body">
+      <aside class="nav">
+        <button class="on"><svg width="18" height="18"><use href="#i-dock"/></svg>程序坞</button>
+        <button><svg width="18" height="18"><use href="#i-window"/></svg>窗口</button>
+        <button><svg width="18" height="18"><use href="#i-bar"/></svg>菜单栏</button>
+        <button><svg width="18" height="18"><use href="#i-sliders"/></svg>系统</button>
+        <div class="nav-foot">
+          <div class="live"><i></i>所有更改即时生效</div>
+          <div class="version">Winova 0.1.9</div>
+        </div>
+      </aside>
+
+      <main class="content">
+        <div class="head">
+          <h1>程序坞</h1>
+          <p>图标大小、放大与底色。更改保存后立即应用。</p>
+        </div>
+
+        <section class="group">
+          <h2>尺寸与放大</h2>
+          <div class="row">
+            <div class="label">大小</div>
+            <div class="control">
+              <span class="edge">小</span>
+              <input class="slider" type="range" min="0" max="100" value="34" style="--v:34%" aria-label="大小">
+              <span class="edge">大</span>
+            </div>
+          </div>
+          <div class="row">
+            <div>
+              <div class="label">放大</div>
+              <div class="hint">指针经过时图标会放大。</div>
+            </div>
+            <div class="toggle" data-on="true" aria-hidden="true"></div>
+          </div>
+          <div class="row sub">
+            <div class="label">放大尺寸</div>
+            <div class="control">
+              <span class="edge">小</span>
+              <input class="slider" type="range" min="0" max="100" value="62" style="--v:62%" aria-label="放大尺寸">
+              <span class="edge">大</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="group">
+          <h2>外观</h2>
+          <div class="row">
+            <div>
+              <div class="label">底色</div>
+              <div class="hint">毛玻璃会模糊程序坞和菜单栏后面的内容。</div>
+            </div>
+            <div class="modes">
+              <button class="on">毛玻璃</button><button>深色</button><button>浅色</button><button>纯色</button>
+            </div>
+          </div>
+          <div class="row sub">
+            <div class="label">底色浓度</div>
+            <div class="control">
+              <span class="edge">透</span>
+              <input class="slider" type="range" min="0" max="100" value="72" style="--v:72%" aria-label="底色浓度">
+              <span class="edge">实</span>
+              <span class="value">72%</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="group">
+          <h2>行为</h2>
+          <div class="row">
+            <div>
+              <div class="label">自动隐藏和显示程序坞</div>
+              <div class="hint">触碰屏幕底边时重新出现。</div>
+            </div>
+            <div class="toggle" data-on="false" aria-hidden="true"></div>
+          </div>
+          <div class="row">
+            <div class="label">打开应用时弹跳</div>
+            <div class="toggle" data-on="true" aria-hidden="true"></div>
+          </div>
+          <div class="row">
+            <div class="label">显示运行中应用的指示点</div>
+            <div class="toggle" data-on="true" aria-hidden="true"></div>
+          </div>
+          <div class="row">
+            <div>
+              <div class="label">显示最近使用的应用</div>
+              <div class="hint">最近打开且未固定的三个应用。</div>
+            </div>
+            <div class="toggle" data-on="true" aria-hidden="true"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </section>
+
+  <div class="dock" aria-hidden="true">
+    <span class="tile c1"><svg width="20" height="20"><use href="#i-folder"/></svg><span class="dot"></span></span>
+    <span class="tile c2"><svg width="20" height="20"><use href="#i-globe"/></svg><span class="dot"></span></span>
+    <span class="tile c3"><svg width="20" height="20"><use href="#i-term"/></svg></span>
+    <span class="tile c4"><svg width="20" height="20"><use href="#i-play"/></svg><span class="dot"></span></span>
+    <span class="tile c5"><svg width="20" height="20"><use href="#i-chat"/></svg></span>
+    <span class="tile c6"><svg width="20" height="20"><use href="#i-brush"/></svg></span>
+    <span class="sep"></span>
+    <span class="tile c3"><svg width="20" height="20"><use href="#i-sliders"/></svg></span>
+    <span class="tile c3"><svg width="20" height="20"><use href="#i-trash"/></svg></span>
+  </div>
+</div>
+</body>
+</html>

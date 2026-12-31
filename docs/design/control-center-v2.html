@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Winova · 控制中心 v2（macOS 模块网格 / Seelen 磁贴）</title>
+<style>
+  :root{
+    --page:#F2F3F5; --txt:#15181D; --txt2:#5F6773; --txt3:#8A929C;
+    --accent:#2F6FB3; --accent-dk:#5B9EE0;
+    --glass-l:rgba(246,246,248,.72); --glass-d:rgba(30,32,36,.74);
+    --mod-l:rgba(116,116,128,.23); --mod-d:rgba(255,255,255,.092);
+    --ink-l:#15181D; --ink-d:#EDEFF2;
+    --sub-l:#5F6773; --sub-d:#A3AAB4;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;padding:44px 48px 96px;background:var(--page);color:var(--txt);
+    font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
+    -webkit-font-smoothing:antialiased}
+  h1{font-size:19px;font-weight:600;margin:0 0 8px;letter-spacing:-.01em}
+  h2{font-size:14px;font-weight:600;margin:52px 0 6px;padding-top:26px;border-top:1px solid #E0E4E9}
+  h2 span{font-weight:400;color:var(--txt3);font-size:12.5px;margin-left:8px}
+  .lede{font-size:13px;color:var(--txt2);margin:0 0 26px;line-height:1.75;max-width:860px}
+  .lede b{color:var(--txt);font-weight:600}
+  .cap{font-size:12px;color:var(--txt3);margin:11px 0 0;line-height:1.7;max-width:400px}
+  .cap b{color:var(--txt2);font-weight:600}
+  .duo{display:flex;gap:46px;flex-wrap:wrap;align-items:flex-start}
+  .lab{font-size:12px;color:var(--txt3);margin-bottom:9px}
+  .lab b{color:var(--txt);font-weight:600;font-size:12.5px}
+  .stage{width:398px;height:420px;border-radius:14px;display:flex;align-items:center;justify-content:center;
+    box-shadow:0 14px 36px rgba(15,23,35,.16),0 0 0 1px rgba(15,23,35,.06);
+    background:linear-gradient(155deg,#8FA6B4,#425A69)}
+  .stage.dk{background:linear-gradient(155deg,#2B3742,#101820)}
+
+  .cc{width:322px;border-radius:22px;padding:10px;
+    background:var(--glass-l);backdrop-filter:blur(36px) saturate(160%);-webkit-backdrop-filter:blur(36px) saturate(160%);
+    box-shadow:0 26px 60px rgba(10,18,28,.28),0 0 0 .5px rgba(255,255,255,.55) inset,0 0 0 .5px rgba(10,18,28,.14);
+    color:var(--ink-l);user-select:none}
+  .cc.dark{background:var(--glass-d);color:var(--ink-d);
+    box-shadow:0 26px 60px rgba(0,0,0,.44),0 0 0 .5px rgba(255,255,255,.10) inset,0 0 0 .5px rgba(0,0,0,.4)}
+
+  .mod{background:var(--mod-l);border-radius:15px;position:relative;
+    box-shadow:0 0 0 .5px rgba(255,255,255,.55) inset}
+  .cc.dark .mod{background:var(--mod-d);box-shadow:0 0 0 .5px rgba(255,255,255,.055) inset}
+
+  .grid-a{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+    grid-template-rows:69.5px 69.5px 69.5px 62px;gap:8px}
+  .conn{grid-column:1/3;grid-row:1/3;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr}
+  .t-dark{grid-column:3/4;grid-row:1/3;padding:15px 0 14px;justify-content:space-between}
+  .t-lock{grid-column:4/5;grid-row:1/3;padding:15px 0 14px;justify-content:space-between}
+  .s-bright{grid-column:1/3;grid-row:3}
+  .s-vol{grid-column:3/5;grid-row:3}
+  .mod.media{grid-column:1/5;grid-row:4;height:62px}
+  .quad{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;border-radius:11px;cursor:pointer}
+  .quad:hover{background:rgba(0,0,0,.035)}
+  .cc.dark .quad:hover{background:rgba(255,255,255,.05)}
+  .dot{width:29px;height:29px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+    background:rgba(21,24,29,.10);color:#3C444E;transition:background .16s ease,color .16s ease}
+  .cc.dark .dot{background:rgba(255,255,255,.13);color:#D8DCE2}
+  .quad.on .dot{background:var(--accent);color:#fff}
+  .cc.dark .quad.on .dot{background:var(--accent-dk);color:#0B1118}
+  .dot svg{width:16px;height:16px;display:block}
+  .qlab{font-size:9.5px;letter-spacing:.01em;color:var(--sub-l);max-width:100%;white-space:nowrap}
+  .cc.dark .qlab{color:var(--sub-d)}
+  .quad.on .qlab{color:var(--ink-l);font-weight:600}
+  .cc.dark .quad.on .qlab{color:var(--ink-d)}
+
+  .tile1{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;cursor:pointer}
+  .tile1 svg{width:17px;height:17px;display:block}
+  .mod.tile1.t-dark,.mod.tile1.t-lock{justify-content:space-between;padding:17px 0 13px}
+  .mod.tile1.t-dark svg,.mod.tile1.t-lock svg{width:21px;height:21px}
+  .tile1 .tl{font-size:10px;color:var(--sub-l)}
+  .cc.dark .tile1 .tl{color:var(--sub-d)}
+  .tile1.on,.cc.dark .tile1.on{background:rgba(47,111,179,.16);box-shadow:0 0 0 .5px rgba(47,111,179,.5) inset}
+  .cc.dark .tile1.on{background:rgba(91,158,224,.20);box-shadow:0 0 0 .5px rgba(91,158,224,.55) inset}
+  .tile1.on{color:var(--accent)}
+  .cc.dark .tile1.on{color:var(--accent-dk)}
+  .tile1.on .tl{color:var(--accent);font-weight:600}
+  .cc.dark .tile1.on .tl{color:var(--accent-dk)}
+
+  .smod{display:flex;align-items:center;gap:8px;padding:0 12px;height:69.5px}
+  .smod svg{width:16px;height:16px;display:block;color:#4E5761;flex:0 0 auto}
+  .cc.dark .smod svg{color:#B8BEC7}
+  .track{position:relative;flex:1 1 auto;height:22px;display:flex;align-items:center;cursor:pointer;touch-action:none}
+  .track .rail{position:absolute;left:0;right:0;height:4px;border-radius:2px;background:rgba(21,24,29,.18)}
+  .cc.dark .track .rail{background:rgba(255,255,255,.22)}
+  .track .fill{position:absolute;left:0;height:4px;border-radius:2px;background:var(--accent)}
+  .cc.dark .track .fill{background:var(--accent-dk)}
+  .track .knob{position:absolute;width:13px;height:13px;border-radius:50%;background:#fff;
+    box-shadow:0 1px 3px rgba(0,0,0,.34);transform:translateX(-50%)}
+  .num{font-size:10.5px;color:var(--sub-l);font-variant-numeric:tabular-nums;width:22px;text-align:right;flex:0 0 auto}
+  .cc.dark .num{color:var(--sub-d)}
+
+  .media{grid-column:span 4;height:62px;display:flex;align-items:center;gap:10px;padding:0 10px}
+  .cover{width:38px;height:38px;border-radius:9px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;
+    background:linear-gradient(145deg,#5C7C93,#31485A);color:#E8EFF4}
+  .cover svg{width:16px;height:16px;opacity:.92}
+  .meta{display:flex;flex-direction:column;gap:1px;min-width:0}
+  .meta b{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .meta i{font-size:10.5px;font-style:normal;color:var(--sub-l)}
+  .cc.dark .meta i{color:var(--sub-d)}
+  .ctl{margin-left:auto;display:flex;align-items:center;gap:10px;color:#3B444E}
+  .cc.dark .ctl{color:#D3D8DE}
+  .ctl svg{width:14px;height:14px;display:block}
+  .ctl .pp{width:16px;height:16px}
+
+  .grid-b{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  .tile{height:62px;border-radius:15px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;
+    background:var(--mod-l);box-shadow:0 0 0 .5px rgba(255,255,255,.40) inset;cursor:pointer;
+    color:#3C444E;transition:background .16s ease,color .16s ease}
+  .cc.dark .tile{background:var(--mod-d);box-shadow:0 0 0 .5px rgba(255,255,255,.055) inset;color:#D8DCE2}
+  .tile svg{width:18px;height:18px;display:block}
+  .tile .tl{font-size:10.5px;color:var(--sub-l)}
+  .cc.dark .tile .tl{color:var(--sub-d)}
+  .tile.on{background:rgba(47,111,179,.15);box-shadow:0 0 0 .5px rgba(47,111,179,.48) inset;color:var(--accent)}
+  .cc.dark .tile.on{background:rgba(91,158,224,.18);box-shadow:0 0 0 .5px rgba(91,158,224,.5) inset;color:var(--accent-dk)}
+  .tile.on .tl{color:var(--accent);font-weight:600}
+  .cc.dark .tile.on .tl{color:var(--accent-dk)}
+  .brow{height:52px;border-radius:15px;display:flex;align-items:center;gap:9px;padding:0 13px;
+    background:var(--mod-l);box-shadow:0 0 0 .5px rgba(255,255,255,.40) inset}
+  .cc.dark .brow{background:var(--mod-d);box-shadow:0 0 0 .5px rgba(255,255,255,.055) inset}
+  .brow svg{width:16px;height:16px;display:block;color:#4E5761;flex:0 0 auto}
+  .cc.dark .brow svg{color:#B8BEC7}
+  .bmedia{height:62px;border-radius:15px;display:flex;align-items:center;gap:10px;padding:0 11px;
+    background:var(--mod-l);box-shadow:0 0 0 .5px rgba(255,255,255,.40) inset}
+  .cc.dark .bmedia{background:var(--mod-d);box-shadow:0 0 0 .5px rgba(255,255,255,.055) inset}
+  .stackv{display:flex;flex-direction:column;gap:8px}
+
+  table.memo{max-width:920px;border-collapse:collapse;font-size:12.5px;margin:10px 0 0}
+  table.memo td{padding:9px 18px 9px 0;border-bottom:1px solid #E3E6EB;vertical-align:top;color:var(--txt2);line-height:1.62}
+  table.memo td:first-child{color:var(--txt);font-weight:600;width:118px;white-space:nowrap}
+</style>
+</head>
+<body>
+
+<h1>控制中心 v2 · 两个方向</h1>
+<p class="lede">
+  左边照 <b>macOS</b> 的模块网格：一块“连接”占 2×2，右侧竖着两个单格，下面两条滑条、一条媒体。
+  右边照 <b>Seelen UI</b> 的磁贴：等宽方块、开启时整块被强调色浅浅染上并描一圈，而不是 iOS 那种实心圆。
+  两版都只放能真控的开关，宽度都是 322。
+</p>
+
+<h2>方向 A · 模块网格<span>macOS 的排法，圆点开关</span></h2>
+<div class="duo">
+  <div>
+    <div class="lab"><b>浅色</b>　322 × 315</div>
+    <div class="stage">
+      <div class="cc" id="a1">
+        <div class="grid-a">
+          <div class="mod conn">
+            <div class="quad on"><span class="dot"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 6.2a12 12 0 0 1 16 0M4.8 9.4a8 8 0 0 1 10.4 0M7.6 12.6a4 4 0 0 1 4.8 0"/><circle cx="10" cy="15.7" r="1.1" fill="currentColor" stroke="none"/></svg></span><span class="qlab">Wi-Fi</span></div>
+            <div class="quad"><span class="dot"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 2.6v14.8M10 2.6 13.8 6l-7.6 7M10 17.4 13.8 14 6.2 7"/></svg></span><span class="qlab">蓝牙</span></div>
+            <div class="quad"><span class="dot"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M10 2.3c.7 0 1.25.58 1.25 1.3v3.62l5.4 3.2v1.66l-5.4-1.6v3.4l1.62 1.32v1.28L10 17.5l-2.87.98v-1.28L8.75 15.9v-3.4l-5.4 1.6v-1.66l5.4-3.2V3.6c0-.72.55-1.3 1.25-1.3z"/></svg></span><span class="qlab">飞行模式</span></div>
+            <div class="quad on"><span class="dot"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3.4 8.6h13.2v4.2a1.8 1.8 0 0 1-1.8 1.8H5.2a1.8 1.8 0 0 1-1.8-1.8z"/><path d="M6.6 8.6V4.9M10 8.6V4.9M13.4 8.6V4.9"/></svg></span><span class="qlab">以太网</span></div>
+          </div>
+          <div class="mod tile1 t-dark" data-t="dark"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13.4 3.4a6.9 6.9 0 1 0 3.2 11.8A7 7 0 0 1 13.4 3.4z"/></svg><span class="tl">深色</span></div>
+          <div class="mod tile1 t-lock"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4.6" y="9" width="10.8" height="7.4" rx="1.8"/><path d="M7.2 9V6.8a2.8 2.8 0 0 1 5.6 0V9"/></svg><span class="tl">锁定</span></div>
+          <div class="mod smod s-bright"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="3.4"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M15.7 4.3l-1.4 1.4M5.7 14.3l-1.4 1.4"/></svg><div class="track" data-v="68"><div class="rail"></div><div class="fill"></div><div class="knob"></div></div><span class="num">68</span></div>
+          <div class="mod smod s-vol"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.4 7.8h2.6L9.8 4.4v11.2L6 12.2H3.4z"/><path d="M12.9 7.4a3.6 3.6 0 0 1 0 5.2M15.1 5.2a6.8 6.8 0 0 1 0 9.6"/></svg><div class="track" data-v="34"><div class="rail"></div><div class="fill"></div><div class="knob"></div></div><span class="num">34</span></div>
+          <div class="mod media">
+            <div class="cover"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M7.4 14.4V5.8l7-1.6v8.4"/><circle cx="5.6" cy="14.6" r="1.7"/><circle cx="12.6" cy="12.8" r="1.7"/></svg></div>
+            <div class="meta"><b>夜航西飞</b><i>Muelle</i></div>
+            <div class="ctl">
+              <svg viewBox="0 0 20 20" fill="currentColor"><path d="M15.2 4.6v10.8L7.6 10z"/><rect x="4.9" y="4.6" width="1.6" height="10.8" rx=".6"/></svg>
+              <svg class="pp" viewBox="0 0 20 20" fill="currentColor"><rect x="6.2" y="4.6" width="2.4" height="10.8" rx=".7"/><rect x="11.4" y="4.6" width="2.4" height="10.8" rx=".7"/></svg>
+              <svg viewBox="0 0 20 20" fill="currentColor"><path d="M4.8 4.6v10.8L12.4 10z"/><rect x="13.5" y="4.6" width="1.6" height="10.8" rx=".6"/></svg>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <p class="cap"><b>A 的取法</b>　连接模块 2×2 占住左上，和 macOS 一致；点哪一格只切那一格，不整块跳设置。深色/锁定竖排补满右列，视觉重量自然往左上倾。</p>
+  </div>
+
+  <div>
+    <div class="lab"><b>深色</b></div>
+    <div class="stage dk">
+      <div class="cc dark">
+        <div class="grid-a">
+          <div class="mod conn">
+            <div class="quad on"><span class="dot"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 6.2a12 12 0 0 1 16 0M4.8 9.4a8 8 0 0 1 10.4 0M7.6 12.6a4 4 0 0 1 4.8 0"/><circle cx="10" cy="15.7" r="1.1" fill="currentColor" stroke="none"/></svg></span><span class="qlab">Wi-Fi</span></div>
+            <div class="quad"><span class="dot"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 2.6v14.8M10 2.6 13.8 6l-7.6 7M10 17.4 13.8 14 6.2 7"/></svg></span><span class="qlab">蓝牙</span></div>
+            <div class="quad"><span class="dot"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M10 2.3c.7 0 1.25.58 1.25 1.3v3.62l5.4 3.2v1.66l-5.4-1.6v3.4l1.62 1.32v1.28L10 17.5l-2.87.98v-1.28L8.75 15.9v-3.4l-5.4 1.6v-1.66l5.4-3.2V3.6c0-.72.55-1.3 1.25-1.3z"/></svg></span><span class="qlab">飞行模式</span></div>
+            <div class="quad on"><span class="dot"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3.4 8.6h13.2v4.2a1.8 1.8 0 0 1-1.8 1.8H5.2a1.8 1.8 0 0 1-1.8-1.8z"/><path d="M6.6 8.6V4.9M10 8.6V4.9M13.4 8.6V4.9"/></svg></span><span class="qlab">以太网</span></div>
+          </div>
+          <div class="mod tile1 t-dark on" data-t="dark"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13.4 3.4a6.9 6.9 0 1 0 3.2 11.8A7 7 0 0 1 13.4 3.4z"/></svg><span class="tl">深色</span></div>
+          <div class="mod tile1 t-lock"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4.6" y="9" width="10.8" height="7.4" rx="1.8"/><path d="M7.2 9V6.8a2.8 2.8 0 0 1 5.6 0V9"/></svg><span class="tl">锁定</span></div>
+          <div class="mod smod s-bright"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="3.4"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M15.7 4.3l-1.4 1.4M5.7 14.3l-1.4 1.4"/></svg><div class="track" data-v="68"><div class="rail"></div><div class="fill"></div><div class="knob"></div></div><span class="num">68</span></div>
+          <div class="mod smod s-vol"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.4 7.8h2.6L9.8 4.4v11.2L6 12.2H3.4z"/><path d="M12.9 7.4a3.6 3.6 0 0 1 0 5.2M15.1 5.2a6.8 6.8 0 0 1 0 9.6"/></svg><div class="track" data-v="34"><div class="rail"></div><div class="fill"></div><div class="knob"></div></div><span class="num">34</span></div>
+          <div class="mod media">
+            <div class="cover"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M7.4 14.4V5.8l7-1.6v8.4"/><circle cx="5.6" cy="14.6" r="1.7"/><circle cx="12.6" cy="12.8" r="1.7"/></svg></div>
+            <div class="meta"><b>夜航西飞</b><i>Muelle</i></div>
+            <div class="ctl">
+              <svg viewBox="0 0 20 20" fill="currentColor"><path d="M15.2 4.6v10.8L7.6 10z"/><rect x="4.9" y="4.6" width="1.6" height="10.8" rx=".6"/></svg>
+              <svg class="pp" viewBox="0 0 20 20" fill="currentColor"><rect x="6.2" y="4.6" width="2.4" height="10.8" rx=".7"/><rect x="11.4" y="4.6" width="2.4" height="10.8" rx=".7"/></svg>
+              <svg viewBox="0 0 20 20" fill="currentColor"><path d="M4.8 4.6v10.8L12.4 10z"/><rect x="13.5" y="4.6" width="1.6" height="10.8" rx=".6"/></svg>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <p class="cap">深色下强调色提亮到 #5B9EE0，圆点里的图标改深色 —— 亮底图标压在亮蓝上会糊。</p>
+  </div>
+</div>
+
+<h2>方向 B · 等宽磁贴<span>Seelen 的质感，整块染色</span></h2>
+<div class="duo">
+  <div>
+    <div class="lab"><b>浅色</b>　322 × 356</div>
+    <div class="stage" style="height:452px">
+      <div class="cc" id="b1">
+        <div class="stackv">
+          <div class="grid-b">
+            <div class="tile on"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 6.2a12 12 0 0 1 16 0M4.8 9.4a8 8 0 0 1 10.4 0M7.6 12.6a4 4 0 0 1 4.8 0"/><circle cx="10" cy="15.7" r="1.1" fill="currentColor" stroke="none"/></svg><span class="tl">Wi-Fi</span></div>
+            <div class="tile"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 2.6v14.8M10 2.6 13.8 6l-7.6 7M10 17.4 13.8 14 6.2 7"/></svg><span class="tl">蓝牙</span></div>
+            <div class="tile"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M10 2.3c.7 0 1.25.58 1.25 1.3v3.62l5.4 3.2v1.66l-5.4-1.6v3.4l1.62 1.32v1.28L10 17.5l-2.87.98v-1.28L8.75 15.9v-3.4l-5.4 1.6v-1.66l5.4-3.2V3.6c0-.72.55-1.3 1.25-1.3z"/></svg><span class="tl">飞行模式</span></div>
+          </div>
+          <div class="grid-b">
+            <div class="tile" data-t="dark"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13.4 3.4a6.9 6.9 0 1 0 3.2 11.8A7 7 0 0 1 13.4 3.4z"/></svg><span class="tl">深色</span></div>
+            <div class="tile"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4.6" y="9" width="10.8" height="7.4" rx="1.8"/><path d="M7.2 9V6.8a2.8 2.8 0 0 1 5.6 0V9"/></svg><span class="tl">锁定</span></div>
+            <div class="tile"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.6v2.1M10 15.3v2.1M2.6 10h2.1M15.3 10h2.1M4.8 4.8l1.5 1.5M13.7 13.7l1.5 1.5M15.2 4.8l-1.5 1.5M6.3 13.7l-1.5 1.5"/></svg><span class="tl">设置</span></div>
+          </div>
+          <div class="brow"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="3.4"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M15.7 4.3l-1.4 1.4M5.7 14.3l-1.4 1.4"/></svg><div class="track" data-v="68"><div class="rail"></div><div class="fill"></div><div class="knob"></div></div><span class="num">68</span></div>
+          <div class="brow"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.4 7.8h2.6L9.8 4.4v11.2L6 12.2H3.4z"/><path d="M12.9 7.4a3.6 3.6 0 0 1 0 5.2M15.1 5.2a6.8 6.8 0 0 1 0 9.6"/></svg><div class="track" data-v="34"><div class="rail"></div><div class="fill"></div><div class="knob"></div></div><span class="num">34</span></div>
+          <div class="bmedia">
+            <div class="cover"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M7.4 14.4V5.8l7-1.6v8.4"/><circle cx="5.6" cy="14.6" r="1.7"/><circle cx="12.6" cy="12.8" r="1.7"/></svg></div>
+            <div class="meta"><b>夜航西飞</b><i>Muelle</i></div>
+            <div class="ctl">
+              <svg viewBox="0 0 20 20" fill="currentColor"><path d="M15.2 4.6v10.8L7.6 10z"/><rect x="4.9" y="4.6" width="1.6" height="10.8" rx=".6"/></svg>
+              <svg class="pp" viewBox="0 0 20 20" fill="currentColor"><rect x="6.2" y="4.6" width="2.4" height="10.8" rx=".7"/><rect x="11.4" y="4.6" width="2.4" height="10.8" rx=".7"/></svg>
+              <svg viewBox="0 0 20 20" fill="currentColor"><path d="M4.8 4.6v10.8L12.4 10z"/><rect x="13.5" y="4.6" width="1.6" height="10.8" rx=".6"/></svg>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <p class="cap"><b>B 的取法</b>　全部等宽等高，扫描路径是两行横读；开启的块整块染色 + 1px 描边。缺点是没有 A 那种“连接是一件事”的分组感。</p>
+  </div>
+
+  <div>
+    <div class="lab"><b>深色</b></div>
+    <div class="stage dk" style="height:452px">
+      <div class="cc dark">
+        <div class="stackv">
+          <div class="grid-b">
+            <div class="tile on"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 6.2a12 12 0 0 1 16 0M4.8 9.4a8 8 0 0 1 10.4 0M7.6 12.6a4 4 0 0 1 4.8 0"/><circle cx="10" cy="15.7" r="1.1" fill="currentColor" stroke="none"/></svg><span class="tl">Wi-Fi</span></div>
+            <div class="tile"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M10 2.6v14.8M10 2.6 13.8 6l-7.6 7M10 17.4 13.8 14 6.2 7"/></svg><span class="tl">蓝牙</span></div>
+            <div class="tile"><svg viewBox="0 0 20 20" fill="currentColor"><path d="M10 2.3c.7 0 1.25.58 1.25 1.3v3.62l5.4 3.2v1.66l-5.4-1.6v3.4l1.62 1.32v1.28L10 17.5l-2.87.98v-1.28L8.75 15.9v-3.4l-5.4 1.6v-1.66l5.4-3.2V3.6c0-.72.55-1.3 1.25-1.3z"/></svg><span class="tl">飞行模式</span></div>
+          </div>
+          <div class="grid-b">
+            <div class="tile on" data-t="dark"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13.4 3.4a6.9 6.9 0 1 0 3.2 11.8A7 7 0 0 1 13.4 3.4z"/></svg><span class="tl">深色</span></div>
+            <div class="tile"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4.6" y="9" width="10.8" height="7.4" rx="1.8"/><path d="M7.2 9V6.8a2.8 2.8 0 0 1 5.6 0V9"/></svg><span class="tl">锁定</span></div>
+            <div class="tile"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.6v2.1M10 15.3v2.1M2.6 10h2.1M15.3 10h2.1M4.8 4.8l1.5 1.5M13.7 13.7l1.5 1.5M15.2 4.8l-1.5 1.5M6.3 13.7l-1.5 1.5"/></svg><span class="tl">设置</span></div>
+          </div>
+          <div class="brow"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="3.4"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M15.7 4.3l-1.4 1.4M5.7 14.3l-1.4 1.4"/></svg><div class="track" data-v="68"><div class="rail"></div><div class="fill"></div><div class="knob"></div></div><span class="num">68</span></div>
+          <div class="brow"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3.4 7.8h2.6L9.8 4.4v11.2L6 12.2H3.4z"/><path d="M12.9 7.4a3.6 3.6 0 0 1 0 5.2M15.1 5.2a6.8 6.8 0 0 1 0 9.6"/></svg><div class="track" data-v="34"><div class="rail"></div><div class="fill"></div><div class="knob"></div></div><span class="num">34</span></div>
+          <div class="bmedia">
+            <div class="cover"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M7.4 14.4V5.8l7-1.6v8.4"/><circle cx="5.6" cy="14.6" r="1.7"/><circle cx="12.6" cy="12.8" r="1.7"/></svg></div>
+            <div class="meta"><b>夜航西飞</b><i>Muelle</i></div>
+            <div class="ctl">
+              <svg viewBox="0 0 20 20" fill="currentColor"><path d="M15.2 4.6v10.8L7.6 10z"/><rect x="4.9" y="4.6" width="1.6" height="10.8" rx=".6"/></svg>
+              <svg class="pp" viewBox="0 0 20 20" fill="currentColor"><rect x="6.2" y="4.6" width="2.4" height="10.8" rx=".7"/><rect x="11.4" y="4.6" width="2.4" height="10.8" rx=".7"/></svg>
+              <svg viewBox="0 0 20 20" fill="currentColor"><path d="M4.8 4.6v10.8L12.4 10z"/><rect x="13.5" y="4.6" width="1.6" height="10.8" rx=".6"/></svg>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <p class="cap">深色下模块底只到 7.5% 白，玻璃才透得出来；染色块用 18% 强调色，再亮就开始像 Windows 快速设置。</p>
+  </div>
+</div>
+
+<h2>规格与差异</h2>
+<table class="memo">
+  <tr><td>面板</td><td>322 宽，圆角 22，内边距 10，模块间距 8；玻璃仍走 <code>glass::tint(tone, TEXT_LAYERS)</code>，没有第二种材质。</td></tr>
+  <tr><td>模块</td><td>A：15 圆角，底 15% 灰；网格 4 列 × 69.5，连接占 2×2。B：15 圆角，等宽三列 × 62 高。</td></tr>
+  <tr><td>开启态</td><td>A 是实心圆点（29px）+ 白图标；B 是整块 15% 强调色 + 1px 描边。两版都只有这一个彩色。</td></tr>
+  <tr><td>字号</td><td>A 象限标签 9.5，单格 10，数值 10.5；B 标签 10.5。面板内没有标题，字号不再往上加。</td></tr>
+  <tr><td>能真控</td><td>Wi-Fi / 蓝牙 / 飞行模式（WinRT Radio）、深色模式（注册表 + 广播）、亮度（WMI，台机整格隐藏）、音量（Core Audio）、媒体（SMTC）、锁定（LockWorkStation）、设置（IPC 打开面板）。</td></tr>
+  <tr><td>没做</td><td>专注 / 免打扰（Windows 没有写入 API）、投屏（只能拉系统面板）、热点（要再吃一套 WinRT 会话管理）。</td></tr>
+</table>
+
+<script>
+document.querySelectorAll('.cc').forEach(function(panel){
+  panel.querySelectorAll('.quad,.tile,.mod.tile1').forEach(function(el){
+    el.addEventListener('click', function(){
+      el.classList.toggle('on');
+      if (el.dataset.t === 'dark') {
+        panel.classList.toggle('dark', el.classList.contains('on'));
+      }
+    });
+  });
+  panel.querySelectorAll('.track').forEach(function(track){
+    var fill = track.querySelector('.fill'), knob = track.querySelector('.knob');
+    var num = track.parentElement.querySelector('.num');
+    function paint(v){
+      v = Math.max(0, Math.min(100, Math.round(v)));
+      fill.style.width = v + '%';
+      knob.style.left = v + '%';
+      if (num) num.textContent = v;
+    }
+    paint(+track.dataset.v);
+    function set(e){
+      var r = track.getBoundingClientRect();
+      paint((e.clientX - r.left) / r.width * 100);
+    }
+    track.addEventListener('pointerdown', function(e){ track.setPointerCapture(e.pointerId); set(e); track.onpointermove = set; });
+    track.addEventListener('pointerup', function(){ track.onpointermove = null; });
+  });
+});
+</script>
+</body>
+</html>

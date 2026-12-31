@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = ["crates/shell-core", "crates/shell-anim", "crates/shell-platform", "crates/shell-app", "crates/shell-bin"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+authors = ["Nourisher"]
+
+[workspace.dependencies]
+shell-core = { path = "crates/shell-core" }
+shell-anim = { path = "crates/shell-anim" }
+shell-platform = { path = "crates/shell-platform" }
+shell-app = { path = "crates/shell-app" }
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

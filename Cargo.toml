@@ -1,0 +1,61 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/dock", "apps/fileman", "apps/index", "apps/installer", "apps/settings/src-tauri", "apps/shellhost", "apps/drop", "apps/ai", "apps/bt", "spikes"]
+
+[workspace.package]
+version = "0.1.9"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+authors = ["Nourisher", "Muelle contributors"]
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+windows = "0.62"
+windows-core = "0.62"
+windows-numerics = "0.3"
+muelle-canvas = { path = "crates/muelle-canvas" }
+muelle-config = { path = "crates/muelle-config" }
+muelle-core = { path = "crates/muelle-core" }
+muelle-files-view = { path = "crates/muelle-files-view" }
+muelle-shell = { path = "crates/muelle-shell" }
+muelle-ui = { path = "crates/muelle-ui" }
+winova-ext = { path = "crates/winova-ext" }
+winova-island-ipc = { path = "crates/winova-island-ipc" }
+winova-sms-otp = { path = "crates/winova-sms-otp" }
+usn-journal-rs = "0.5"
+# Archives shown as folders (`.zip`): already in the tree through the settings
+# app, so this pins the version the lock file has rather than adding a tree.
+zip = { version = "9", default-features = false, features = ["deflate"] }
+memchr = "2.8"
+
+[workspace.lints.clippy]
+perf = { level = "deny", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+
+[profile.release]
+# ThinLTO instead of fat: measured on the menu panel (the heaviest custom paint
+# path) four profiles land within 4% of each other, so fat LTO was buying
+# nothing that could be seen, while costing 88 s per one-line change against
+# 31 s here. A full build is 124 s against 187 s. The binary is 8.3 MB instead
+# of 7.2 MB, which is the whole price.
+lto = "thin"
+codegen-units = 16
+strip = true
+# Un fallo cierra el proceso sin más: el guardián devuelve la barra de tareas.
+panic = "abort"
+
+# 日常迭代用这一档：仍然是优化过的二进制，只是不完全做 LTO，
+# 把 codegen 摊回 16 个单元让 12 个核吃满，并留下增量缓存。
+# 改一个文件：`--release` 31 s，这一档 9 s。见 CLAUDE.md「三档构建」。
+# 交付、量性能、判"卡不卡"仍然用 `--release`：视觉一致，但少了跨 crate 内联。
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+# 符号留下来：崩溃栈能看。想更省磁盘/更快链接就注释掉这两行。
+strip = false
+debug = "line-tables-only"

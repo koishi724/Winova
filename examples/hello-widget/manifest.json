@@ -1,0 +1,41 @@
+{
+  "id": "dev.winova.hello-widget",
+  "name": "Hello Winova",
+  "version": "0.1.0",
+  "abi": 1,
+  "min_shell": "0.1.9",
+  "entry": "main.py",
+  "args": [],
+  "description": "零依赖 Python 示例扩展：演示桌面小组件渲染、点击触发灵动岛推送、Win+S 搜索命令与 KV 持久化存储。",
+  "surfaces": [
+    {
+      "id": "main",
+      "kind": "widget",
+      "size": { "w": 158, "h": 158 },
+      "interval_ms": 1000,
+      "title": "Hello Winova"
+    },
+    {
+      "id": "island",
+      "kind": "island",
+      "title": "灵动岛提醒"
+    },
+    {
+      "id": "ping",
+      "kind": "command",
+      "command": "hello",
+      "title": "Hello Winova：向灵动岛打招呼",
+      "description": "在顶部灵动岛弹出一条示例提醒并累加计数"
+    }
+  ],
+  "permissions": [],
+  "resources": {
+    "memory_mb": 96,
+    "cpu_percent": 5
+  },
+  "author": {
+    "name": "Winova",
+    "url": "https://github.com/koishi724/Winova"
+  },
+  "license": "MIT"
+}

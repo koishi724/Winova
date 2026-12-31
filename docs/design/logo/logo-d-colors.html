@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1640">
+<title>Winova D 标记 — 四种颜色</title>
+<style>
+  :root {
+    --paper: #f1f0ea;
+    --plate: #e5e4dc;
+    --ink2: #5b615c;
+    --ink3: #898e88;
+    --line: rgba(20, 24, 22, .14);
+    --line-soft: rgba(20, 24, 22, .075);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+
+  body {
+    width: 1640px;
+    min-height: 780px;
+    background: var(--paper);
+    color: #141816;
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .board {
+    width: 1640px;
+    min-height: 780px;
+    padding: 44px 64px 30px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .masthead {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 40px;
+    padding-bottom: 22px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .masthead h1 {
+    margin: 0;
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 31px;
+    font-weight: 600;
+    letter-spacing: -.015em;
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  .masthead h1 .cn {
+    margin-left: 13px;
+    font-family: "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    font-size: 18px;
+    font-weight: 500;
+    letter-spacing: .05em;
+    color: var(--ink2);
+  }
+
+  .masthead p {
+    margin: 0;
+    max-width: 520px;
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--ink2);
+    text-align: right;
+  }
+
+  .palettes {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    flex: 1;
+  }
+
+  .palette {
+    padding: 24px 28px 0;
+    border-right: 1px solid var(--line);
+  }
+
+  .palette:first-child { padding-left: 0; }
+  .palette:last-child { padding-right: 0; border-right: 0; }
+
+  .phead {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  .phead h2 {
+    margin: 0;
+    font-size: 21px;
+    font-weight: 600;
+    letter-spacing: .03em;
+  }
+
+  .phead span {
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 10.5px;
+    letter-spacing: .03em;
+    color: var(--ink3);
+  }
+
+  .mood {
+    min-height: 38px;
+    margin: 7px 0 15px;
+    font-size: 11.5px;
+    line-height: 1.65;
+    color: var(--ink2);
+  }
+
+  .plate {
+    height: 196px;
+    display: grid;
+    place-items: center;
+    background: var(--plate);
+    border: 1px solid var(--line-soft);
+  }
+
+  .plate .mark {
+    width: 160px;
+    height: 160px;
+    filter: drop-shadow(0 12px 16px rgba(20, 24, 22, .15));
+  }
+
+  .spec {
+    margin-top: 7px;
+    font-size: 9.5px;
+    color: var(--ink3);
+  }
+
+  .app-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 14px;
+    padding-top: 13px;
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .app-row .appicon {
+    width: 62px;
+    height: 62px;
+    filter: drop-shadow(0 6px 10px rgba(20, 24, 22, .15));
+  }
+
+  .app-row .cap {
+    margin-left: 4px;
+    font-size: 9px;
+    line-height: 1.5;
+    color: var(--ink3);
+  }
+
+  .lockup {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 13px;
+    padding-top: 13px;
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .lockup .mark {
+    width: 26px;
+    height: 26px;
+    filter: drop-shadow(0 3px 4px rgba(20, 24, 22, .14));
+  }
+
+  .lockup .wm {
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 21px;
+    font-weight: 600;
+    letter-spacing: -.015em;
+    line-height: 1;
+  }
+
+  .lockup .cn {
+    margin-left: 2px;
+    font-size: 8px;
+    letter-spacing: .14em;
+    color: var(--ink3);
+  }
+
+  .swatches {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    margin-top: 14px;
+    padding-top: 13px;
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .swatch {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .swatch .dot {
+    width: 100%;
+    height: 28px;
+    border-radius: 4px;
+    border: 1px solid var(--line-soft);
+  }
+
+  .swatch .hex {
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 8px;
+    letter-spacing: .02em;
+    color: var(--ink3);
+    white-space: nowrap;
+  }
+
+  .foot {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 40px;
+    margin-top: 20px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--ink2);
+  }
+
+  .foot .type {
+    font-family: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", sans-serif;
+    font-size: 10px;
+    letter-spacing: .02em;
+    color: var(--ink3);
+    white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <!-- Cobalt -->
+    <symbol id="markC" viewBox="0 0 256 256">
+      <g transform="rotate(-8 128 107)"><path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#0B1220"/></g>
+      <rect x="44" y="182" width="168" height="28" rx="14" fill="#2F5BFF"/>
+    </symbol>
+    <symbol id="appLC" viewBox="0 0 256 256">
+      <rect width="256" height="256" rx="58" fill="#F2EFE6"/>
+      <g transform="rotate(-8 128 107)"><path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#0B1220"/></g>
+      <rect x="44" y="182" width="168" height="28" rx="14" fill="#2F5BFF"/>
+    </symbol>
+    <symbol id="appDC" viewBox="0 0 256 256">
+      <rect width="256" height="256" rx="58" fill="#0B1220"/>
+      <g transform="rotate(-8 128 107)"><path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#F2EFE6"/></g>
+      <rect x="44" y="182" width="168" height="28" rx="14" fill="#2F5BFF"/>
+    </symbol>
+
+    <!-- Iris -->
+    <symbol id="markI" viewBox="0 0 256 256">
+      <g transform="rotate(-8 128 107)"><path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#151022"/></g>
+      <rect x="44" y="182" width="168" height="28" rx="14" fill="#6C4DFF"/>
+    </symbol>
+    <symbol id="appLI" viewBox="0 0 256 256">
+      <rect width="256" height="256" rx="58" fill="#F4EFE7"/>
+      <g transform="rotate(-8 128 107)"><path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#151022"/></g>
+      <rect x="44" y="182" width="168" height="28" rx="14" fill="#6C4DFF"/>
+    </symbol>
+    <symbol id="appDI" viewBox="0 0 256 256">
+      <rect width="256" height="256" rx="58" fill="#151022"/>
+      <g transform="rotate(-8 128 107)"><path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#F4EFE7"/></g>
+      <rect x="44" y="182" width="168" height="28" rx="14" fill="#6C4DFF"/>
+    </symbol>
+
+    <!-- Vermilion -->
+    <symbol id="markV" viewBox="0 0 256 256">
+      <g transform="rotate(-8 128 107)"><path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#171311"/></g>
+      <rect x="44" y="182" width="168" height="28" rx="14" fill="#FF4D2E"/>
+    </symbol>
+    <symbol id="appLV" viewBox="0 0 256 256">
+      <rect width="256" height="256" rx="58" fill="#F4EFE4"/>
+      <g transform="rotate(-8 128 107)"><path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#171311"/></g>
+      <rect x="44" y="182" width="168" height="28" rx="14" fill="#FF4D2E"/>
+    </symbol>
+    <symbol id="appDV" viewBox="0 0 256 256">
+      <rect width="256" height="256" rx="58" fill="#171311"/>
+      <g transform="rotate(-8 128 107)"><path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#F4EFE4"/></g>
+      <rect x="44" y="182" width="168" height="28" rx="14" fill="#FF4D2E"/>
+    </symbol>
+
+    <!-- Glacier -->
+    <symbol id="markG" viewBox="0 0 256 256">
+      <g transform="rotate(-8 128 107)"><path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#0B1518"/></g>
+      <rect x="44" y="182" width="168" height="28" rx="14" fill="#00B8D9"/>
+    </symbol>
+    <symbol id="appLG" viewBox="0 0 256 256">
+      <rect width="256" height="256" rx="58" fill="#F2F3ED"/>
+      <g transform="rotate(-8 128 107)"><path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#0B1518"/></g>
+      <rect x="44" y="182" width="168" height="28" rx="14" fill="#00B8D9"/>
+    </symbol>
+    <symbol id="appDG" viewBox="0 0 256 256">
+      <rect width="256" height="256" rx="58" fill="#0B1518"/>
+      <g transform="rotate(-8 128 107)"><path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#F2F3ED"/></g>
+      <rect x="44" y="182" width="168" height="28" rx="14" fill="#00B8D9"/>
+    </symbol>
+  </defs>
+</svg>
+
+<div class="board">
+  <header class="masthead">
+    <h1>D 标记<span class="cn">四种颜色</span></h1>
+    <p>形不动，只换色。每套都看纸底标记、浅/深应用图标和字标；Dock 那条是唯一的高饱和色。</p>
+  </header>
+
+  <main class="palettes">
+    <section class="palette">
+      <div class="phead"><h2>钴蓝</h2><span>Cobalt</span></div>
+      <p class="mood">冷、准；最像“更好的 Windows”，也最稳。</p>
+      <div class="plate"><svg class="mark" viewBox="0 0 256 256"><use href="#markC"/></svg></div>
+      <div class="spec">主标记 / 纸底</div>
+      <div class="app-row">
+        <svg class="appicon" viewBox="0 0 256 256"><use href="#appLC"/></svg>
+        <svg class="appicon" viewBox="0 0 256 256"><use href="#appDC"/></svg>
+        <span class="cap">浅底<br>深底</span>
+      </div>
+      <div class="lockup">
+        <svg class="mark" viewBox="0 0 256 256"><use href="#markC"/></svg>
+        <span class="wm">Winova</span><span class="cn">新窗</span>
+      </div>
+      <div class="swatches">
+        <div class="swatch"><span class="dot" style="background:#0B1220"></span><span class="hex">#0B1220</span></div>
+        <div class="swatch"><span class="dot" style="background:#F2EFE6"></span><span class="hex">#F2EFE6</span></div>
+        <div class="swatch"><span class="dot" style="background:#2F5BFF"></span><span class="hex">#2F5BFF</span></div>
+        <div class="swatch"><span class="dot" style="background:#9DB2FF"></span><span class="hex">#9DB2FF</span></div>
+      </div>
+    </section>
+
+    <section class="palette">
+      <div class="phead"><h2>鸢尾</h2><span>Iris</span></div>
+      <p class="mood">紫不在系统默认色里；品牌感最强，也最贵。</p>
+      <div class="plate"><svg class="mark" viewBox="0 0 256 256"><use href="#markI"/></svg></div>
+      <div class="spec">主标记 / 纸底</div>
+      <div class="app-row">
+        <svg class="appicon" viewBox="0 0 256 256"><use href="#appLI"/></svg>
+        <svg class="appicon" viewBox="0 0 256 256"><use href="#appDI"/></svg>
+        <span class="cap">浅底<br>深底</span>
+      </div>
+      <div class="lockup">
+        <svg class="mark" viewBox="0 0 256 256"><use href="#markI"/></svg>
+        <span class="wm">Winova</span><span class="cn">新窗</span>
+      </div>
+      <div class="swatches">
+        <div class="swatch"><span class="dot" style="background:#151022"></span><span class="hex">#151022</span></div>
+        <div class="swatch"><span class="dot" style="background:#F4EFE7"></span><span class="hex">#F4EFE7</span></div>
+        <div class="swatch"><span class="dot" style="background:#6C4DFF"></span><span class="hex">#6C4DFF</span></div>
+        <div class="swatch"><span class="dot" style="background:#C7B8FF"></span><span class="hex">#C7B8FF</span></div>
+      </div>
+    </section>
+
+    <section class="palette">
+      <div class="phead"><h2>朱砂</h2><span>Vermilion</span></div>
+      <p class="mood">最狠；但红色容易读成告警或录制。</p>
+      <div class="plate"><svg class="mark" viewBox="0 0 256 256"><use href="#markV"/></svg></div>
+      <div class="spec">主标记 / 纸底</div>
+      <div class="app-row">
+        <svg class="appicon" viewBox="0 0 256 256"><use href="#appLV"/></svg>
+        <svg class="appicon" viewBox="0 0 256 256"><use href="#appDV"/></svg>
+        <span class="cap">浅底<br>深底</span>
+      </div>
+      <div class="lockup">
+        <svg class="mark" viewBox="0 0 256 256"><use href="#markV"/></svg>
+        <span class="wm">Winova</span><span class="cn">新窗</span>
+      </div>
+      <div class="swatches">
+        <div class="swatch"><span class="dot" style="background:#171311"></span><span class="hex">#171311</span></div>
+        <div class="swatch"><span class="dot" style="background:#F4EFE4"></span><span class="hex">#F4EFE4</span></div>
+        <div class="swatch"><span class="dot" style="background:#FF4D2E"></span><span class="hex">#FF4D2E</span></div>
+        <div class="swatch"><span class="dot" style="background:#FFC1AC"></span><span class="hex">#FFC1AC</span></div>
+      </div>
+    </section>
+
+    <section class="palette">
+      <div class="phead"><h2>冰川</h2><span>Glacier</span></div>
+      <p class="mood">最透；和现在的青差得不够远，但更电。</p>
+      <div class="plate"><svg class="mark" viewBox="0 0 256 256"><use href="#markG"/></svg></div>
+      <div class="spec">主标记 / 纸底</div>
+      <div class="app-row">
+        <svg class="appicon" viewBox="0 0 256 256"><use href="#appLG"/></svg>
+        <svg class="appicon" viewBox="0 0 256 256"><use href="#appDG"/></svg>
+        <span class="cap">浅底<br>深底</span>
+      </div>
+      <div class="lockup">
+        <svg class="mark" viewBox="0 0 256 256"><use href="#markG"/></svg>
+        <span class="wm">Winova</span><span class="cn">新窗</span>
+      </div>
+      <div class="swatches">
+        <div class="swatch"><span class="dot" style="background:#0B1518"></span><span class="hex">#0B1518</span></div>
+        <div class="swatch"><span class="dot" style="background:#F2F3ED"></span><span class="hex">#F2F3ED</span></div>
+        <div class="swatch"><span class="dot" style="background:#00B8D9"></span><span class="hex">#00B8D9</span></div>
+        <div class="swatch"><span class="dot" style="background:#8AE7F3"></span><span class="hex">#8AE7F3</span></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <span>我偏鸢尾：紫不在 Windows 的默认色里，最有品牌感；钴蓝最稳，朱砂像告警，冰川和现在的青太近。</span>
+    <span class="type">Bahnschrift SemiBold</span>
+  </footer>
+</div>
+</body>
+</html>

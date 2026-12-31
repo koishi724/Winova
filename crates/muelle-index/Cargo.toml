@@ -1,0 +1,26 @@
+[package]
+name = "muelle-index"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "In-memory file-name index behind Winova's search"
+
+[dependencies]
+usn-journal-rs.workspace = true
+# Already in the tree as a transitive dependency; declared here because the
+# query loop calls it directly. Byte scanning is the whole cost of a search,
+# and a portable byte loop runs at a fourth of the SIMD speed.
+memchr.workspace = true
+# For the snapshot: `CreateFileMappingW`, `MapViewOfFile` and the atomic
+# replace that puts a finished snapshot in place.
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true

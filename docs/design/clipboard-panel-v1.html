@@ -1,0 +1,879 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Winova · 剪贴板面板（Win+V）v1</title>
+<style>
+  :root{
+    --page:#F2F3F5; --txt:#15181D; --txt2:#5F6773; --txt3:#8A929C;
+    --accent-l:#2F6FB3; --accent-d:#5B9EE0;
+
+    /* 材质取自 glass.rs：tint(Dark)=32,34,38 / tint(Light)=246,246,248，SURFACE_ALPHA=114 */
+    --sheet-d:rgba(32,34,38,.447); --sheet-l:rgba(246,246,248,.447);
+    --flat-d:#2A2A2D;  --flat-l:#E6E6E9;
+
+    --ink-d:rgba(255,255,255,.94);  --ink2-d:rgba(255,255,255,.62); --ink3-d:rgba(255,255,255,.36);
+    --ink-l:#1B222D;                --ink2-l:rgba(0,0,0,.58);       --ink3-l:rgba(0,0,0,.34);
+    --hair-d:rgba(255,255,255,.085); --hair-l:rgba(0,0,0,.085);
+    --hair2-d:rgba(255,255,255,.16); --hair2-l:rgba(0,0,0,.16);
+    --wash-d:rgba(255,255,255,.055); --wash-l:rgba(0,0,0,.045);
+    --sel-d:rgba(255,255,255,.085);  --sel-l:rgba(0,0,0,.055);
+    --mat-d:rgba(255,255,255,.052);  --mat-l:rgba(0,0,0,.04);
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; padding:44px 44px 96px; background:var(--page); color:var(--txt);
+    font-family:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
+    -webkit-font-smoothing:antialiased; font-size:14px; line-height:1.6;
+  }
+  main{max-width:1100px; margin:0 auto}
+  h1{font-size:19px; font-weight:600; margin:0 0 8px; letter-spacing:-.01em}
+  h2{font-size:14px; font-weight:600; margin:54px 0 6px; padding-top:26px; border-top:1px solid #E0E4E9}
+  h2 span{font-weight:400; color:var(--txt3); font-size:12.5px; margin-left:8px}
+  .lede{font-size:13px; color:var(--txt2); margin:0 0 26px; line-height:1.8; max-width:940px}
+  .lede b{color:var(--txt); font-weight:600}
+  .cap{font-size:12px; color:var(--txt3); margin:12px 0 0; line-height:1.75; max-width:520px}
+  .cap b{color:var(--txt2); font-weight:600}
+
+  /* ---------- 舞台：模拟桌面壁纸 ---------- */
+  .stage{
+    width:1060px; height:626px; border-radius:16px; position:relative; overflow:hidden;
+    display:flex; align-items:center; justify-content:center;
+    box-shadow:0 16px 40px rgba(15,23,35,.18), 0 0 0 1px rgba(15,23,35,.06);
+    background:linear-gradient(150deg,#3D4E60 0%,#25313F 38%,#161D26 72%,#0E1319 100%);
+  }
+  .stage::before{
+    content:""; position:absolute; inset:-12%; filter:blur(58px) saturate(120%);
+    background:
+      radial-gradient(52% 44% at 18% 14%,rgba(122,158,186,.85),transparent 62%),
+      radial-gradient(44% 38% at 80% 22%,rgba(198,150,112,.62),transparent 64%),
+      radial-gradient(62% 52% at 62% 92%,rgba(38,60,78,.9),transparent 70%),
+      radial-gradient(36% 30% at 30% 74%,rgba(94,74,110,.5),transparent 68%);
+  }
+  .stage.lt{background:linear-gradient(150deg,#C9D8E4 0%,#A7BACC 40%,#8296AB 74%,#6A7C8E 100%)}
+  .stage.lt::before{
+    background:
+      radial-gradient(52% 44% at 20% 12%,rgba(255,255,255,.95),transparent 60%),
+      radial-gradient(46% 40% at 82% 26%,rgba(255,214,170,.75),transparent 64%),
+      radial-gradient(60% 50% at 58% 94%,rgba(150,172,192,.8),transparent 72%),
+      radial-gradient(34% 28% at 26% 76%,rgba(210,200,230,.6),transparent 68%);
+  }
+
+  /* ---------- 面板本体 ---------- */
+  .panel{
+    width:980px; height:546px; border-radius:20px; position:relative; overflow:hidden;
+    background:var(--sheet-d); color:var(--ink-d);
+    backdrop-filter:blur(30px) saturate(160%); -webkit-backdrop-filter:blur(30px) saturate(160%);
+    box-shadow:0 30px 74px rgba(0,0,0,.52), inset 0 0 0 1px rgba(255,255,255,.105);
+    display:flex; flex-direction:column;
+  }
+  .panel.lt{
+    background:var(--sheet-l); color:var(--ink-l);
+    box-shadow:0 26px 60px rgba(18,26,38,.30), inset 0 0 0 1px rgba(0,0,0,.075);
+  }
+  @supports not (backdrop-filter: blur(2px)){
+    .panel{background:rgba(42,42,45,.94)}
+    .panel.lt{background:rgba(230,230,233,.95)}
+  }
+
+  /* 输入栏 60 */
+  .field{
+    height:60px; flex:0 0 60px; display:flex; align-items:center; gap:14px;
+    padding:0 22px; border-bottom:1px solid var(--hair-d);
+  }
+  .panel.lt .field{border-bottom-color:var(--hair-l)}
+  .field .mode{width:20px; height:20px; flex:0 0 20px; color:var(--ink2-d)}
+  .panel.lt .field .mode{color:var(--ink2-l)}
+  .field .mode svg{display:block; width:20px; height:20px}
+  .field .ph{font-size:13.5px; letter-spacing:-.004em; color:var(--ink3-d)}
+  .panel.lt .field .ph{color:var(--ink3-l)}
+  .field .grow{flex:1}
+  .chip-queue{
+    display:none; align-items:center; gap:7px; height:24px; padding:0 10px;
+    border-radius:7px; background:var(--wash-d); font-size:11px; color:var(--ink2-d);
+  }
+  .panel.lt .chip-queue{background:var(--wash-l); color:var(--ink2-l)}
+  .chip-queue.on{display:flex}
+  .chip-queue i{width:6px; height:6px; border-radius:50%; background:var(--accent-d); display:block}
+
+  /* 主体 452 */
+  .body{height:452px; flex:0 0 452px; display:flex; min-height:0}
+
+  /* 来源栏 48 */
+  .rail{
+    width:48px; flex:0 0 48px; border-right:1px solid var(--hair-d);
+    display:flex; flex-direction:column; align-items:center; gap:4px; padding:9px 0;
+  }
+  .panel.lt .rail{border-right-color:var(--hair-l)}
+  .rail .rsep{width:20px; height:1px; background:var(--hair2-d); margin:5px 0}
+  .panel.lt .rail .rsep{background:var(--hair2-l)}
+  .ri{
+    width:32px; height:32px; border-radius:9px; display:flex; align-items:center; justify-content:center;
+    color:var(--ink2-d); cursor:pointer; position:relative;
+  }
+  .panel.lt .ri{color:var(--ink2-l)}
+  .ri svg{width:17px; height:17px; display:block}
+  .ri:hover{background:var(--wash-d)}
+  .panel.lt .ri:hover{background:var(--wash-l)}
+  .ri.on{background:var(--sel-d); color:var(--ink-d)}
+  .panel.lt .ri.on{background:var(--sel-l); color:var(--ink-l)}
+
+  /* 列表 596 */
+  .list{
+    width:596px; flex:0 0 596px; padding:8px 10px; overflow:hidden; position:relative;
+    display:flex; flex-direction:column;
+  }
+  .list::after{
+    content:""; position:absolute; left:10px; right:10px; bottom:0; height:46px; pointer-events:none;
+    background:linear-gradient(to bottom,rgba(30,32,36,0),rgba(30,32,36,.52));
+  }
+  .panel.lt .list::after{background:linear-gradient(to bottom,rgba(226,231,238,0),rgba(226,231,238,.55))}
+  .card{
+    height:76px; flex:0 0 76px; width:100%; border:0; background:transparent; padding:0 14px 0 16px;
+    display:flex; align-items:center; gap:14px; position:relative; border-radius:11px;
+    font:inherit; color:inherit; text-align:left; cursor:pointer;
+  }
+  .card:hover{background:var(--wash-d)}
+  .panel.lt .card:hover{background:var(--wash-l)}
+  .card.sel{background:var(--sel-d)}
+  .panel.lt .card.sel{background:var(--sel-l)}
+  .card .bar{
+    position:absolute; left:0; top:11px; bottom:11px; width:3px; border-radius:2px;
+    background:transparent; transition:background .12s ease;
+  }
+  .card.sel .bar{background:var(--accent-d)}
+  .panel.lt .card.sel .bar{background:var(--accent-l)}
+
+  .thumb{
+    width:56px; height:56px; flex:0 0 56px; border-radius:12px; overflow:hidden;
+    background:var(--wash-d); display:flex; align-items:center; justify-content:center;
+    color:var(--ink3-d); box-shadow:inset 0 0 0 1px var(--hair-d);
+  }
+  .panel.lt .thumb{background:var(--wash-l); color:var(--ink3-l); box-shadow:inset 0 0 0 1px var(--hair-l)}
+  .thumb svg{width:22px; height:22px; display:block}
+  .thumb.img{padding:0; box-shadow:inset 0 0 0 1px var(--hair2-d)}
+  .thumb.img svg{width:100%; height:100%; border-radius:11px}
+
+  .ct{min-width:0; flex:1; display:flex; flex-direction:column; gap:5px}
+  .t1{
+    font-size:13.5px; line-height:1.4; letter-spacing:-.006em; color:var(--ink-d);
+    display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
+  }
+  .panel.lt .t1{color:var(--ink-l)}
+  .t1.mono{font-family:"Cascadia Mono",Consolas,monospace; font-size:12.5px; letter-spacing:0}
+  .meta{display:flex; align-items:center; gap:9px; font-size:11px; color:var(--ink3-d); line-height:1.2;
+    white-space:nowrap; min-width:0; overflow:hidden}
+  .panel.lt .meta{color:var(--ink3-l)}
+  .meta .app{color:var(--ink2-d); flex:0 1 auto; overflow:hidden; text-overflow:ellipsis}
+  .panel.lt .meta .app{color:var(--ink2-l)}
+  .meta .sep{width:1px; height:9px; background:var(--hair2-d); flex:0 0 1px}
+  .panel.lt .meta .sep{background:var(--hair2-l)}
+
+  .slot{width:34px; flex:0 0 34px; display:flex; justify-content:flex-end; align-items:center; gap:6px}
+  .slot .pin{width:13px; height:13px; color:var(--ink2-d); display:none}
+  .panel.lt .slot .pin{color:var(--ink2-l)}
+  .card.pinned .slot .pin{display:block}
+  .q{
+    display:none; width:18px; height:18px; border-radius:50%; background:var(--accent-d);
+    color:#0E1319; font-size:10.5px; font-weight:600; align-items:center; justify-content:center;
+    font-variant-numeric:tabular-nums;
+  }
+  .panel.lt .q{background:var(--accent-l); color:#fff}
+  .card.queued .q{display:flex}
+
+  /* 空状态：没复制过，或者复制了不该留的东西——两者看起来必须一样 */
+  .emptybox{display:flex; align-items:center; justify-content:center; height:268px; padding:0 26px}
+  .empty{display:flex; flex-direction:column; align-items:center; text-align:center}
+  .empty svg{width:24px; height:24px; color:var(--ink3-d); margin-bottom:15px}
+  .panel.lt .empty svg{color:var(--ink3-l)}
+  .empty .e1{font-size:12.5px; letter-spacing:-.002em; color:var(--ink2-d)}
+  .panel.lt .empty .e1{color:var(--ink2-l)}
+  .empty .e2{font-size:11px; color:var(--ink3-d); margin-top:8px; line-height:1.55}
+  .panel.lt .empty .e2{color:var(--ink3-l)}
+  .empty .e2b{color:var(--ink2-d)}
+  .panel.lt .empty .e2b{color:var(--ink2-l)}
+  .cap code{font-family:"Cascadia Mono",Consolas,monospace; font-size:.93em; letter-spacing:0}
+
+  /* 预览 336 */
+  .view{
+    width:336px; flex:0 0 336px; background:var(--mat-d); border-left:1px solid var(--hair2-d);
+    display:flex; flex-direction:column; min-height:0;
+  }
+  .panel.lt .view{background:var(--mat-l); border-left-color:var(--hair2-l)}
+  .vbody{flex:1; padding:22px 22px 0; overflow:hidden; min-height:0; display:flex; flex-direction:column}
+
+  .v-mat{border-radius:12px; overflow:hidden; display:block;
+    box-shadow:0 14px 30px -16px rgba(0,0,0,.78), 0 0 0 1px rgba(255,255,255,.10)}
+  .panel.lt .v-mat{box-shadow:0 12px 26px -16px rgba(18,26,38,.55), 0 0 0 1px rgba(0,0,0,.08)}
+  .v-mat svg{display:block; width:100%; height:auto}
+
+  .v-text{font-size:13.5px; line-height:1.62; letter-spacing:-.004em; color:var(--ink-d)}
+  .panel.lt .v-text{color:var(--ink-l)}
+  .v-text.mono{font-family:"Cascadia Mono",Consolas,monospace; font-size:12.5px; line-height:1.6}
+  .v-fade{height:34px; margin-top:-34px; position:relative;
+    background:linear-gradient(to bottom,transparent,rgba(42,42,45,.9))}
+  .panel.lt .v-fade{background:linear-gradient(to bottom,rgba(0,0,0,0),rgba(228,228,231,.92))}
+
+  .v-facts{margin-top:auto; padding:14px 0 16px; border-top:1px solid var(--hair-d); flex:0 0 auto;
+    display:flex; flex-wrap:wrap; align-items:center; gap:9px; font-size:11px; color:var(--ink3-d)}
+  .panel.lt .v-facts{border-top-color:var(--hair-l); color:var(--ink3-l)}
+  .v-facts .sep{width:1px; height:9px; background:var(--hair2-d)}
+  .panel.lt .v-facts .sep{background:var(--hair2-l)}
+
+  .v-file{display:flex; align-items:center; gap:11px; padding:9px 0; border-bottom:1px solid var(--hair-d)}
+  .panel.lt .v-file{border-bottom-color:var(--hair-l)}
+  .v-file:last-child{border-bottom:0}
+  .v-file .fi{width:26px; height:26px; flex:0 0 26px; color:var(--ink2-d)}
+  .panel.lt .v-file .fi{color:var(--ink2-l)}
+  .v-file .fn{font-size:12.5px; color:var(--ink-d); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .panel.lt .v-file .fn{color:var(--ink-l)}
+  .v-file .fs{font-size:11px; color:var(--ink3-d); margin-left:auto; flex:0 0 auto}
+  .panel.lt .v-file .fs{color:var(--ink3-l)}
+
+  .v-foot{
+    height:46px; flex:0 0 46px; padding:0 14px; display:flex; align-items:center; gap:4px;
+    border-top:1px solid var(--hair-d);
+  }
+  .panel.lt .v-foot{border-top-color:var(--hair-l)}
+  .vb{border:0; background:transparent; font:inherit; font-size:11.5px; color:var(--ink2-d);
+    display:flex; align-items:center; gap:6px; height:26px; padding:0 8px; border-radius:7px; cursor:pointer}
+  .panel.lt .vb{color:var(--ink2-l)}
+  .vb:hover{background:var(--wash-d)}
+  .panel.lt .vb:hover{background:var(--wash-l)}
+  .vb.on{color:var(--ink-d)}
+  .panel.lt .vb.on{color:var(--ink-l)}
+  .vb svg{width:12px; height:12px}
+  .v-foot .grow{flex:1}
+
+  kbd{
+    font:inherit; font-size:10.5px; line-height:1; color:var(--ink2-d);
+    background:var(--wash-d); border-radius:5px; padding:4px 6px; min-width:18px;
+    display:inline-flex; align-items:center; justify-content:center; height:19px;
+    box-shadow:inset 0 0 0 1px var(--hair-d);
+  }
+  .panel.lt kbd{color:var(--ink2-l); background:var(--wash-l); box-shadow:inset 0 0 0 1px var(--hair-l)}
+
+  /* 底栏 34 */
+  .foot{
+    height:34px; flex:0 0 34px; padding:0 16px 0 18px; border-top:1px solid var(--hair-d);
+    display:flex; align-items:center; gap:10px; font-size:11px; color:var(--ink3-d);
+  }
+  .panel.lt .foot{border-top-color:var(--hair-l); color:var(--ink3-l)}
+  .foot .sep{width:1px; height:9px; background:var(--hair2-d)}
+  .panel.lt .foot .sep{background:var(--hair2-l)}
+  .foot .grow{flex:1}
+  .foot .hint{display:flex; align-items:center; gap:6px; color:var(--ink3-d)}
+  .panel.lt .foot .hint{color:var(--ink3-l)}
+
+  /* ---------- 细节裁片 ---------- */
+  .crops{display:grid; grid-template-columns:1fr 1fr; gap:30px 26px; margin-top:18px}
+  .crop{width:auto}
+  .cropbox{
+    width:100%; padding:12px; border-radius:14px; background:var(--sheet-d); color:var(--ink-d);
+    box-shadow:inset 0 0 0 1px rgba(255,255,255,.09), 0 10px 24px rgba(0,0,0,.24);
+    position:relative; overflow:hidden;
+  }
+  .cropbox::before{content:""; position:absolute; inset:0; z-index:-1;
+    background:linear-gradient(150deg,#3D4E60,#1A222C 70%)}
+  .cropbox .card{height:68px; flex:0 0 68px}
+  .cropbox .thumb{width:52px; height:52px; flex-basis:52px; border-radius:11px}
+  .crop .cap{margin-top:11px}
+
+  /* 规格表 */
+  table{width:100%; border-collapse:collapse; font-size:12.5px; margin-top:6px}
+  th,td{text-align:left; padding:9px 10px; border-bottom:1px solid #E4E7EB; vertical-align:top}
+  th{font-weight:600; font-size:12px; color:var(--txt2)}
+  tr:last-child td{border-bottom:0}
+  td.n{font-variant-numeric:tabular-nums; color:var(--txt2); white-space:nowrap}
+  code{font-family:"Cascadia Mono",Consolas,monospace; font-size:12px; background:#EFEFF2;
+    padding:1px 5px; border-radius:4px}
+  .notes{display:grid; grid-template-columns:repeat(3,1fr); gap:18px; margin-top:14px}
+  .note{background:#fff; border:1px solid #E4E7EB; border-radius:12px; padding:15px 17px; font-size:12.5px; color:var(--txt2); line-height:1.72}
+  .note b{display:block; color:var(--txt); font-weight:600; margin-bottom:5px; font-size:13px}
+</style>
+</head>
+<body>
+<main>
+
+<h1>剪贴板面板（Win+V）· v1</h1>
+<p class="lede">
+  不是新浮层。<code>Win+V</code> 打开的是现有的 980 搜索面板，切到剪贴板模式——<b>字段、圆角、玻璃材质全部复用</b>，
+  所以它必须一眼看出是这个面板的另一个模式，不是另一个人做的应用。<br>
+  卡片是竖向的，不做日期分组：这是<b>货架</b>，不是档案库，一条都不会跨重启活下来。
+  时间只出现在元信息里，不占一列。
+</p>
+
+<div class="stage">
+  <div class="panel" id="panel">
+    <div class="field">
+      <span class="mode">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+          <rect x="6" y="4.2" width="12" height="16" rx="2.4"/>
+          <path d="M9.4 4.2V3.1a1 1 0 0 1 1-1h3.2a1 1 0 0 1 1 1v1.1" stroke-linecap="round"/>
+          <path d="M9 10h6M9 13.4h6M9 16.8h3.6" stroke-linecap="round"/>
+        </svg>
+      </span>
+      <span class="ph">搜索剪贴板</span>
+      <span class="grow"></span>
+      <span class="chip-queue" id="queueChip"><i></i><span id="queueText">队列 2</span></span>
+    </div>
+
+    <div class="body">
+      <nav class="rail">
+        <div class="ri on" title="全部">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <rect x="4" y="4" width="6.4" height="6.4" rx="1.6"/><rect x="13.6" y="4" width="6.4" height="6.4" rx="1.6"/>
+            <rect x="4" y="13.6" width="6.4" height="6.4" rx="1.6"/><rect x="13.6" y="13.6" width="6.4" height="6.4" rx="1.6"/>
+          </svg>
+        </div>
+        <div class="ri" title="钉住">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 4h6v6.2l2.2 3.1V15H6.8v-1.7L9 10.2z"/><path d="M12 15v5.4"/>
+          </svg>
+        </div>
+        <div class="rsep"></div>
+        <div class="ri" title="微信">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+            <path d="M4 5.6h16v9.6H9.4L4 19z"/>
+          </svg>
+        </div>
+        <div class="ri" title="Chrome">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <circle cx="12" cy="12" r="7.2"/><circle cx="12" cy="12" r="2.7"/>
+          </svg>
+        </div>
+        <div class="ri" title="Visual Studio Code">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 7.4 4.6 12 9 16.6"/><path d="M15 7.4 19.4 12 15 16.6"/>
+          </svg>
+        </div>
+        <div class="ri" title="终端">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5.6 8.2 9 12l-3.4 3.8"/><path d="M11.4 15.8h7"/>
+          </svg>
+        </div>
+        <div class="ri" title="文件资源管理器">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+            <path d="M3.6 7.4h5.2l2 2h9.6v9.2H3.6z"/>
+          </svg>
+        </div>
+      </nav>
+
+      <div class="list" id="list">
+        <!-- 1 -->
+        <button class="card sel" data-id="1">
+          <span class="bar"></span>
+          <span class="thumb">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="6" y="4.2" width="12" height="16" rx="2.4"/><path d="M9 9.6h6M9 13h6M9 16.4h3.6" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <span class="ct">
+            <span class="t1">剪贴板历史不落盘。Windows 自己也不落盘——25 条在 cbdhsvc_* 服务的内存里，重启清空，只有用户主动固定的条目才写到本地。</span>
+            <span class="meta"><span class="app">微信</span><span class="sep"></span><span>12 秒前</span><span class="sep"></span><span>1.9 KB</span></span>
+          </span>
+          <span class="slot"><span class="q">1</span></span>
+        </button>
+
+        <!-- 2 -->
+        <button class="card" data-id="2">
+          <span class="bar"></span>
+          <span class="thumb img"><svg viewBox="0 0 288 180" preserveAspectRatio="xMidYMid slice"><use href="#shot"/></svg></span>
+          <span class="ct">
+            <span class="t1">截图 2026-12-05 21-04.png</span>
+            <span class="meta"><span class="app">Chrome</span><span class="sep"></span><span>1 分钟前</span><span class="sep"></span><span>1440 × 900</span></span>
+          </span>
+          <span class="slot"></span>
+        </button>
+
+        <!-- 3 -->
+        <button class="card" data-id="3">
+          <span class="bar"></span>
+          <span class="thumb">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 7.4 4.6 12 9 16.6"/><path d="M15 7.4 19.4 12 15 16.6"/>
+            </svg>
+          </span>
+          <span class="ct">
+            <span class="t1 mono">pub fn with_clip_lock&lt;T&gt;(body: impl FnOnce() -&gt; T) -&gt; T</span>
+            <span class="meta"><span class="app">Visual Studio Code</span><span class="sep"></span><span>3 分钟前</span><span class="sep"></span><span>2.4 KB</span></span>
+          </span>
+          <span class="slot"><span class="pin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6v6.2l2.2 3.1V15H6.8v-1.7L9 10.2z"/><path d="M12 15v5.4"/></svg></span><span class="q">2</span></span>
+        </button>
+
+        <!-- 4 -->
+        <button class="card" data-id="4">
+          <span class="bar"></span>
+          <span class="thumb">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5.6 8.2 9 12l-3.4 3.8"/><path d="M11.4 15.8h7"/>
+            </svg>
+          </span>
+          <span class="ct">
+            <span class="t1 mono">cargo test -p muelle-shell --test clipboard_capture -- --ignored</span>
+            <span class="meta"><span class="app">终端</span><span class="sep"></span><span>8 分钟前</span><span class="sep"></span><span>214 B</span></span>
+          </span>
+          <span class="slot"></span>
+        </button>
+
+        <!-- 5 -->
+        <button class="card" data-id="5">
+          <span class="bar"></span>
+          <span class="thumb">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="6" y="4.2" width="12" height="16" rx="2.4"/><path d="M9 9.6h6M9 13h6M9 16.4h3.6" stroke-linecap="round"/></svg>
+          </span>
+          <span class="ct">
+            <span class="t1">这个月的报表我放在共享盘了</span>
+            <span class="meta"><span class="app">微信</span><span class="sep"></span><span>21 分钟前</span><span class="sep"></span><span>22 B</span></span>
+          </span>
+          <span class="slot"></span>
+        </button>
+
+        <!-- 6 -->
+        <button class="card" data-id="6">
+          <span class="bar"></span>
+          <span class="thumb">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+              <path d="M3.6 7.4h5.2l2 2h9.6v9.2H3.6z"/>
+            </svg>
+          </span>
+          <span class="ct">
+            <span class="t1">3 个文件</span>
+            <span class="meta"><span class="app">文件资源管理器</span><span class="sep"></span><span>昨天 20:40</span><span class="sep"></span><span>1.2 MB</span></span>
+          </span>
+          <span class="slot"></span>
+        </button>
+
+        <!-- 7 -->
+        <button class="card" data-id="7">
+          <span class="bar"></span>
+          <span class="thumb">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+              <path d="M9.4 14.6 14.6 9.4"/><path d="M7.2 12.4 5.4 14.2a3.4 3.4 0 0 0 4.8 4.8l1.8-1.8"/>
+              <path d="M16.8 11.6l1.8-1.8a3.4 3.4 0 0 0-4.8-4.8l-1.8 1.8"/>
+            </svg>
+          </span>
+          <span class="ct">
+            <span class="t1">learn.microsoft.com · Clipboard</span>
+            <span class="meta"><span class="app">Chrome</span><span class="sep"></span><span>昨天 19:12</span><span class="sep"></span><span>96 B</span></span>
+          </span>
+          <span class="slot"></span>
+        </button>
+
+        <!-- 8 -->
+        <button class="card" data-id="8">
+          <span class="bar"></span>
+          <span class="thumb">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="6" y="4.2" width="12" height="16" rx="2.4"/><path d="M9 9.6h6M9 13h6M9 16.4h3.6" stroke-linecap="round"/>
+            </svg>
+          </span>
+          <span class="ct">
+            <span class="t1">剪贴板这个先放着，我们还是让你别手搓这个。我们要选型，找开源项目改。</span>
+            <span class="meta"><span class="app">微信</span><span class="sep"></span><span>昨天 18:30</span><span class="sep"></span><span>132 B</span></span>
+          </span>
+          <span class="slot"></span>
+        </button>
+      </div>
+
+      <aside class="view">
+        <div class="vbody" id="vbody"></div>
+        <div class="v-foot">
+          <button class="vb" id="pinBtn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 4h6v6.2l2.2 3.1V15H6.8v-1.7L9 10.2z"/><path d="M12 15v5.4"/>
+            </svg>
+            钉住
+          </button>
+          <span class="grow"></span>
+          <button class="vb"><kbd>⏎</kbd>粘贴</button>
+          <button class="vb"><kbd>⌥⏎</kbd>纯文本</button>
+        </div>
+      </aside>
+    </div>
+
+    <div class="foot">
+      <span>218 条</span><span class="sep"></span><span>11.4 MB</span>
+      <span class="grow"></span>
+      <span class="hint"><kbd>↑</kbd><kbd>↓</kbd>选择</span>
+      <span class="hint"><kbd>Tab</kbd>排队列</span>
+      <span class="hint"><kbd>Esc</kbd>关闭</span>
+    </div>
+  </div>
+</div>
+<p class="cap">
+  深色。材质是 <code>tint(Dark)</code> + <code>SURFACE_ALPHA=114</code>，与 dock、菜单栏、控制中心同源，没有为这个面板单开一种厚度。
+  <b>强调色只出现两次</b>：选中卡左侧 3px 竖条、队列序号。别处全单色——  现有菜单里“选中是安静的水洗色，不是系统强调色”那条规矩，在这里只对竖条开口子，因为列表很长，位置需要标记。
+</p>
+
+<div class="notes" style="grid-template-columns:1fr 1fr; margin-top:18px">
+  <div class="note">
+    <b>横向卡片流我没照搬</b>
+    Paste 之所以横向，是因为它悬浮在屏幕底部、一次只摆五张、靠甩动浏览。这个面板 980 宽，竖着就能放 5.7 张；
+    而且你真正做的事是打字搜索，218 条横着会变成一直往右甩。卡片的形式留下来了——缩略图加两行真实内容——排列换成竖向。
+  </div>
+  <div class="note">
+    <b>三家的功能落在哪</b>
+    Paste：卡片形态、来源应用过滤（左栏）、钉住。Pastebot：队列式连续粘贴（Tab 编号、⌥V 依次粘）。
+    Raycast：搜索框 + 右侧预览的同构布局（这个面板本来就是）。没有一个功能是“看着像”而没有落点的。
+  </div>
+</div>
+
+<h2>四个必须单独看的状态<span>选中与悬停 / 队列 / 空状态 / 来源栏</span></h2>
+
+<div class="crops">
+  <div class="crop">
+    <div class="cropbox">
+      <div class="card sel"><span class="bar"></span>
+        <span class="thumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7.4 4.6 12 9 16.6"/><path d="M15 7.4 19.4 12 15 16.6"/></svg></span>
+        <span class="ct"><span class="t1 mono">with_clip_lock&lt;T&gt;(body: impl FnOnce() -&gt; T)</span>
+        <span class="meta"><span class="app">Visual Studio Code</span><span class="sep"></span><span>3 分钟前</span></span></span>
+        <span class="slot"></span>
+      </div>
+      <div class="card" style="background:var(--wash-d)">
+        <span class="bar"></span>
+        <span class="thumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.6 8.2 9 12l-3.4 3.8"/><path d="M11.4 15.8h7"/></svg></span>
+        <span class="ct"><span class="t1 mono">cargo test -p muelle-shell --test clipboard_capture</span>
+        <span class="meta"><span class="app">终端</span><span class="sep"></span><span>8 分钟前</span></span></span>
+        <span class="slot"></span>
+      </div>
+      <div class="card">
+        <span class="bar"></span>
+        <span class="thumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3.6 7.4h5.2l2 2h9.6v9.2H3.6z"/></svg></span>
+        <span class="ct"><span class="t1">3 个文件</span>
+        <span class="meta"><span class="app">文件资源管理器</span><span class="sep"></span><span>昨天 20:40</span></span></span>
+        <span class="slot"></span>
+      </div>
+    </div>
+    <p class="cap"><b>三态同框。</b>上为选中：水洗色 + 3px 竖条。中为悬停：只有水洗色，没有竖条——竖条是“光标在哪”而不是“鼠标在哪”。下为默认：什么都没有。</p>
+  </div>
+
+  <div class="crop">
+    <div class="cropbox">
+      <div class="card queued"><span class="bar"></span>
+        <span class="thumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="6" y="4.2" width="12" height="16" rx="2.4"/><path d="M9 9.6h6M9 13h6M9 16.4h3.6" stroke-linecap="round"/></svg></span>
+        <span class="ct"><span class="t1">剪贴板历史不落盘。Windows 自己也不落盘。</span>
+        <span class="meta"><span class="app">微信</span><span class="sep"></span><span>12 秒前</span></span></span>
+        <span class="slot"><span class="q" style="display:flex">1</span></span>
+      </div>
+      <div class="card queued"><span class="bar"></span>
+        <span class="thumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7.4 4.6 12 9 16.6"/><path d="M15 7.4 19.4 12 15 16.6"/></svg></span>
+        <span class="ct"><span class="t1 mono">with_clip_lock&lt;T&gt;(body)</span>
+        <span class="meta"><span class="app">Visual Studio Code</span><span class="sep"></span><span>3 分钟前</span></span></span>
+        <span class="slot"><span class="q" style="display:flex">2</span></span>
+      </div>
+      <div class="card queued"><span class="bar"></span>
+        <span class="thumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3.6 7.4h5.2l2 2h9.6v9.2H3.6z"/></svg></span>
+        <span class="ct"><span class="t1">3 个文件</span>
+        <span class="meta"><span class="app">文件资源管理器</span><span class="sep"></span><span>昨天 20:40</span></span></span>
+        <span class="slot"><span class="q" style="display:flex">3</span></span>
+      </div>
+      <div class="chip-queue on" style="margin-top:4px; width:fit-content; display:none"><i></i>队列 3</div>
+    </div>
+    <p class="cap"><b>队列是序列，所以用数字。</b>Tab 加入，序号从 1 递增，⌥V 逐次粘贴。取消就再按一次 Tab。它同时出现在输入栏右侧（见顶栏那枚“队列 2”胶囊），所以关掉面板前你知道还有东西没粘。没有队列时一个数字都不出现。</p>
+  </div>
+
+  <div class="crop">
+    <div class="cropbox emptybox">
+      <div class="empty">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><rect x="6.4" y="4.4" width="11.2" height="15.2" rx="2.2"/><path d="M9.4 9.4h5.2M9.4 12.8h5.2M9.4 16.2h3" stroke-linecap="round"/></svg>
+        <span class="e1">还没有内容</span>
+        <span class="e2">复制的东西会出现在这里<br><span class="e2b">密码不会</span></span>
+      </div>
+    </div>
+    <p class="cap"><b>密码照常复制、照常粘贴，只是不进历史。</b>Windows 早就给了正规做法：密码管理器复制时会写一个 <code>CanIncludeInClipboardHistory = 0</code> 的标记，意思是“别记我”。我们照它办，再加一层兜底识别私钥与服务 Token。命中就不收录，<b>而且不留任何痕迹</b>——“有一条被跳过”这种空壳卡片我否掉了，它本身就在广播“这里刚才有个密码”。所以复制过密码之后，这个列表看起来跟没复制过完全一样，就是这个空态。</p>
+  </div>
+
+  <div class="crop">
+    <div class="cropbox" style="display:flex; padding:0; overflow:hidden">
+      <nav class="rail" style="padding:12px 0">
+        <div class="ri on" title="全部"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="4" width="6.4" height="6.4" rx="1.6"/><rect x="13.6" y="4" width="6.4" height="6.4" rx="1.6"/><rect x="4" y="13.6" width="6.4" height="6.4" rx="1.6"/><rect x="13.6" y="13.6" width="6.4" height="6.4" rx="1.6"/></svg></div>
+        <div class="ri" title="钉住"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6v6.2l2.2 3.1V15H6.8v-1.7L9 10.2z"/><path d="M12 15v5.4"/></svg></div>
+        <div class="rsep"></div>
+        <div class="ri" title="微信"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M4 5.6h16v9.6H9.4L4 19z"/></svg></div>
+        <div class="ri" title="Chrome"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="7.2"/><circle cx="12" cy="12" r="2.7"/></svg></div>
+        <div class="ri" title="Visual Studio Code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7.4 4.6 12 9 16.6"/><path d="M15 7.4 19.4 12 15 16.6"/></svg></div>
+        <div class="ri" title="终端"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5.6 8.2 9 12l-3.4 3.8"/><path d="M11.4 15.8h7"/></svg></div>
+      </nav>
+      <div style="flex:1; padding:8px 10px">
+        <div class="card sel"><span class="bar"></span>
+          <span class="thumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="6" y="4.2" width="12" height="16" rx="2.4"/><path d="M9 9.6h6M9 13h6M9 16.4h3.6" stroke-linecap="round"/></svg></span>
+          <span class="ct"><span class="t1">剪贴板历史不落盘。Windows 自己也不落盘。</span>
+          <span class="meta"><span class="app">微信</span><span class="sep"></span><span>12 秒前</span></span></span>
+          <span class="slot"></span>
+        </div>
+        <div class="card"><span class="bar"></span>
+          <span class="thumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7.4 4.6 12 9 16.6"/><path d="M15 7.4 19.4 12 15 16.6"/></svg></span>
+          <span class="ct"><span class="t1 mono">with_clip_lock&lt;T&gt;(body)</span>
+          <span class="meta"><span class="app">Visual Studio Code</span><span class="sep"></span><span>3 分钟前</span></span></span>
+          <span class="slot"></span>
+        </div>
+        <div class="card"><span class="bar"></span>
+          <span class="thumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3.6 7.4h5.2l2 2h9.6v9.2H3.6z"/></svg></span>
+          <span class="ct"><span class="t1">3 个文件</span>
+          <span class="meta"><span class="app">文件资源管理器</span><span class="sep"></span><span>昨天 20:40</span></span></span>
+          <span class="slot"></span>
+        </div>
+      </div>
+    </div>
+    <p class="cap"><b>48px 竖栏代替一排 tab。</b>剪贴板实际就来自三四个应用，按来源过滤比按类型过滤有用；栏里只放来源，类型靠看。这样省掉了整行 tab 的高度（34px），列表多装半张卡。图标全部单色，不搬品牌色。</p>
+  </div>
+</div>
+
+<h2>浅色<span>同一套 token 落在亮壁纸上</span></h2>
+
+<div class="stage lt" style="height:626px">
+  <div class="panel lt">
+    <div class="field">
+      <span class="mode"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="6" y="4.2" width="12" height="16" rx="2.4"/><path d="M9.4 4.2V3.1a1 1 0 0 1 1-1h3.2a1 1 0 0 1 1 1v1.1" stroke-linecap="round"/><path d="M9 10h6M9 13.4h6M9 16.8h3.6" stroke-linecap="round"/></svg></span>
+      <span class="ph">搜索剪贴板</span>
+      <span class="grow"></span>
+    </div>
+    <div class="body">
+      <nav class="rail">
+        <div class="ri on" title="全部"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="4" width="6.4" height="6.4" rx="1.6"/><rect x="13.6" y="4" width="6.4" height="6.4" rx="1.6"/><rect x="4" y="13.6" width="6.4" height="6.4" rx="1.6"/><rect x="13.6" y="13.6" width="6.4" height="6.4" rx="1.6"/></svg></div>
+        <div class="ri" title="钉住"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6v6.2l2.2 3.1V15H6.8v-1.7L9 10.2z"/><path d="M12 15v5.4"/></svg></div>
+        <div class="rsep"></div>
+        <div class="ri" title="微信"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M4 5.6h16v9.6H9.4L4 19z"/></svg></div>
+        <div class="ri" title="Chrome"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="7.2"/><circle cx="12" cy="12" r="2.7"/></svg></div>
+        <div class="ri" title="Visual Studio Code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7.4 4.6 12 9 16.6"/><path d="M15 7.4 19.4 12 15 16.6"/></svg></div>
+      </nav>
+      <div class="list">
+        <button class="card sel" data-id="1">
+          <span class="bar"></span>
+          <span class="thumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="6" y="4.2" width="12" height="16" rx="2.4"/><path d="M9 9.6h6M9 13h6M9 16.4h3.6" stroke-linecap="round"/></svg></span>
+          <span class="ct"><span class="t1">剪贴板历史不落盘。Windows 自己也不落盘——25 条在 cbdhsvc_* 服务的内存里，重启清空。</span>
+            <span class="meta"><span class="app">微信</span><span class="sep"></span><span>12 秒前</span><span class="sep"></span><span>1.9 KB</span></span></span>
+          <span class="slot"></span>
+        </button>
+        <button class="card" data-id="2">
+          <span class="bar"></span>
+          <span class="thumb img"><svg viewBox="0 0 288 180" preserveAspectRatio="xMidYMid slice"><use href="#shot"/></svg></span>
+          <span class="ct"><span class="t1">截图 2026-12-05 21-04.png</span>
+            <span class="meta"><span class="app">Chrome</span><span class="sep"></span><span>1 分钟前</span><span class="sep"></span><span>1440 × 900</span></span></span>
+          <span class="slot"></span>
+        </button>
+        <button class="card" data-id="3">
+          <span class="bar"></span>
+          <span class="thumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 7.4 4.6 12 9 16.6"/><path d="M15 7.4 19.4 12 15 16.6"/></svg></span>
+          <span class="ct"><span class="t1 mono">pub fn with_clip_lock&lt;T&gt;(body: impl FnOnce() -&gt; T) -&gt; T</span>
+            <span class="meta"><span class="app">Visual Studio Code</span><span class="sep"></span><span>3 分钟前</span><span class="sep"></span><span>2.4 KB</span></span></span>
+          <span class="slot"></span>
+        </button>
+        <button class="card" data-id="4">
+          <span class="bar"></span>
+          <span class="thumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5.6 8.2 9 12l-3.4 3.8"/><path d="M11.4 15.8h7"/></svg></span>
+          <span class="ct"><span class="t1 mono">cargo test -p muelle-shell --test clipboard_capture</span>
+            <span class="meta"><span class="app">终端</span><span class="sep"></span><span>8 分钟前</span><span class="sep"></span><span>214 B</span></span></span>
+          <span class="slot"></span>
+        </button>
+        <div class="card">
+          <span class="thumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="6" y="4.2" width="12" height="16" rx="2.4"/><path d="M9 9.6h6M9 13h6M9 16.4h3.6" stroke-linecap="round"/></svg></span>
+          <span class="ct"><span class="t1">这个月的报表我放在共享盘了</span>
+            <span class="meta"><span class="app">微信</span><span class="sep"></span><span>21 分钟前</span><span class="sep"></span><span>22 B</span></span></span>
+          <span class="slot"></span>
+        </div>
+        <div class="card">
+          <span class="thumb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3.6 7.4h5.2l2 2h9.6v9.2H3.6z"/></svg></span>
+          <span class="ct"><span class="t1">3 个文件</span>
+            <span class="meta"><span class="app">文件资源管理器</span><span class="sep"></span><span>昨天 20:40</span><span class="sep"></span><span>1.2 MB</span></span></span>
+          <span class="slot"></span>
+        </div>
+      </div>
+      <aside class="view">
+        <div class="vbody">
+          <div class="v-text">剪贴板历史不落盘。Windows 自己也不落盘——25 条在 cbdhsvc_* 服务的内存里，重启清空，只有用户主动固定的条目才写到本地。<br><br>所以微软的取舍很清楚：历史是易失的，只有“固定”才落盘。25 条上限、图片 4MB，也是照着内存开销卡的。</div>
+          <div class="v-fade"></div>
+          <div class="v-facts"><span>微信</span><span class="sep"></span><span>12 秒前</span><span class="sep"></span><span>1.9 KB</span><span class="sep"></span><span>312 字</span></div>
+        </div>
+        <div class="v-foot">
+          <button class="vb"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6v6.2l2.2 3.1V15H6.8v-1.7L9 10.2z"/><path d="M12 15v5.4"/></svg>钉住</button>
+          <span class="grow"></span>
+          <button class="vb"><kbd>⏎</kbd>粘贴</button>
+          <button class="vb"><kbd>⌥⏎</kbd>纯文本</button>
+        </div>
+      </aside>
+    </div>
+    <div class="foot">
+      <span>218 条</span><span class="sep"></span><span>11.4 MB</span>
+      <span class="grow"></span>
+      <span class="hint"><kbd>↑</kbd><kbd>↓</kbd>选择</span>
+      <span class="hint"><kbd>Tab</kbd>排队列</span>
+      <span class="hint"><kbd>Esc</kbd>关闭</span>
+    </div>
+  </div>
+</div>
+<p class="cap">
+  浅色不是把深色反相：玻璃改成 <code>tint(Light)</code>，预览衬纸改成更暗一点（亮壁纸下“灯箱”要往下压才立得住），投影从黑 52% 降到 30%。竖条强调色换 <code>2F6FB3</code>，深色用 <code>5B9EE0</code>——和 <code>control_center.rs</code> 的 ACCENT_L / ACCENT_D 同一个值。
+</p>
+
+<h2>实现规格<span>照这个写 D2D，不要自己发明数</span></h2>
+
+<table>
+  <tr><th>部位</th><th class="n">数值</th><th>说明</th></tr>
+  <tr><td>面板</td><td class="n">980 × 546 · r20</td><td>沿用 <code>SHEET_RADIUS</code>；60 + 452 + 34</td></tr>
+  <tr><td>输入栏 / 主体 / 底栏</td><td class="n">60 / 452 / 34</td><td>主体高度不变，和搜索模式完全一致</td></tr>
+  <tr><td>来源栏 · 列表 · 预览</td><td class="n">48 · 596 · 336</td><td>预览宽度不动，复用 <code>PREVIEW_W</code></td></tr>
+  <tr><td>卡片</td><td class="n">576 × 76 · r11</td><td>列表左右各 10 内边距；卡内左 16 / 右 14</td></tr>
+  <tr><td>缩略图</td><td class="n">56 × 56 · r12</td><td>与卡片间距 14；只渲染可见的 6 张</td></tr>
+  <tr><td>竖条 / 队列序号</td><td class="n">3px · 18px 圆</td><td>竖条上下各缩 11，不顶到卡边</td></tr>
+  <tr><td>字号</td><td class="n">13.5 / 12.5 / 11 / 10.5</td><td>卡片正文 BODY、代码 CAPTION-0.5、元信息 CAPTION、队列 MICRO</td></tr>
+  <tr><td>字距</td><td class="n">-0.006em</td><td>走 <code>TextStyle.tracking</code>，16px 以上用 -0.02em</td></tr>
+  <tr><td>材质</td><td class="n">α114 · blur 30</td><td><code>tint()</code>，不新增厚度</td></tr>
+  <tr><td>密码 / 密钥</td><td class="n">0 条</td><td>照系统标记跳过，不留痕、不出提示；粘贴不受影响</td></tr>
+</table>
+
+<div class="notes">
+  <div class="note">
+    <b>缩略图不能 500 张全渲染</b>
+    56px 也要一次 D2D 缩放。只对可见的 6 行建位图，滚动时回收；图片条目按需从 <code>Entry</code> 的 DIB 解码，解一次就缓存，缓存上限按行数不按条数。
+  </div>
+  <div class="note">
+    <b>两行截断要真截断</b>
+    <code>-webkit-line-clamp</code> 是 CSS 的。D2D 这边要么给 <code>DWRITE_TRIMMING</code> 设行数，要么自己 <code>measure</code> 出两行的最后一个能放下的字符。后者更稳，项目里已有 measure 通路。
+  </div>
+  <div class="note">
+    <b>不做的东西</b>
+    没有日期分组、没有类型 tab、没有放大镜图标、卡片上没有边框、没有 hover 位移。时间只在元信息里出现一次。
+  </div>
+</div>
+
+<p class="cap" style="max-width:940px; margin-top:22px">
+  字体用的是 <b>Segoe UI Variable</b>，不是 SF。macOS 那套的观感来自三件事——同心圆角（20 / 12 / 7）、发丝线而不是边框、选中靠水洗色而不是阴影——这三件都不依赖字体。
+  真换成 SF Pro 会更好看，但 DWrite 给我的是 Segoe，稿子上就得是它，否则你照着做出来会觉得"没设计稿好看"。
+</p>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <g id="shot">
+      <rect width="288" height="180" fill="#1B1F26"/>
+      <rect width="288" height="26" fill="#22272F"/>
+      <circle cx="14" cy="13" r="4" fill="#3A424D"/><circle cx="26" cy="13" r="4" fill="#3A424D"/>
+      <rect x="40" y="9" width="96" height="8" rx="4" fill="#39414C"/>
+      <rect x="0" y="26" width="78" height="154" fill="#1E232A"/>
+      <rect x="10" y="38" width="52" height="6" rx="3" fill="#333A44"/>
+      <rect x="10" y="52" width="60" height="6" rx="3" fill="#2C333C"/>
+      <rect x="10" y="66" width="44" height="6" rx="3" fill="#2C333C"/>
+      <rect x="10" y="80" width="58" height="6" rx="3" fill="#2C333C"/>
+      <rect x="10" y="94" width="38" height="6" rx="3" fill="#2C333C"/>
+      <rect x="92" y="42" width="120" height="8" rx="4" fill="#4A5563"/>
+      <rect x="92" y="58" width="168" height="8" rx="4" fill="#39414C"/>
+      <rect x="104" y="74" width="140" height="8" rx="4" fill="#39414C"/>
+      <rect x="104" y="90" width="96" height="8" rx="4" fill="#3E7BA8"/>
+      <rect x="104" y="106" width="152" height="8" rx="4" fill="#39414C"/>
+      <rect x="92" y="122" width="60" height="8" rx="4" fill="#6B7A54"/>
+      <rect x="104" y="138" width="130" height="8" rx="4" fill="#39414C"/>
+      <rect x="104" y="154" width="74" height="8" rx="4" fill="#39414C"/>
+      <rect x="0" y="26" width="288" height="1" fill="#2C333C"/>
+    </g>
+  </defs>
+</svg>
+
+</main>
+
+<script>
+const TEXTS = {
+  1: {kind:'text', body:'剪贴板历史不落盘。Windows 自己也不落盘——25 条在 cbdhsvc_* 服务的内存里，重启清空，只有用户主动固定的条目才写到本地。<br><br>所以微软的取舍很清楚：历史是易失的，只有“固定”才落盘。25 条上限、图片 4MB，也是照着内存开销卡的。', facts:['微信','12 秒前','1.9 KB','312 字']},
+  2: {kind:'image', facts:['Chrome','1 分钟前','1440 × 900','1.1 MB']},
+  3: {kind:'code', code:'pub fn with_clip_lock<T>(body: impl FnOnce() -> T) -> T {\n    let _g = CLIP_LOCK.lock().unwrap_or_else(|e| e.into_inner());\n    body()\n}', facts:['Visual Studio Code','3 分钟前','2.4 KB','Rust']},
+  4: {kind:'code', code:'cargo test -p muelle-shell --test clipboard_capture \\\n  -- --ignored --nocapture', facts:['终端','8 分钟前','214 B']},
+  6: {kind:'files', files:[['clipboard.rs','684 KB'],['store.rs','12 KB'],['search_panel.rs','502 KB']], facts:['文件资源管理器','昨天 20:40','3 个文件','1.2 MB']},
+  7: {kind:'link', domain:'learn.microsoft.com', url:'https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard', facts:['Chrome','昨天 19:12','96 B']},
+  8: {kind:'text', body:'剪贴板这个先放着，我们还是让你别手搓这个。我们要选型，找开源项目改。', facts:['微信','昨天 18:30','132 B']}
+};
+
+const vbody = document.getElementById('vbody');
+const list = document.getElementById('list');
+const queueChip = document.getElementById('queueChip');
+const queueText = document.getElementById('queueText');
+let current = 1;
+let queue = [1,3];
+
+function factsLine(facts){
+  const parts = [];
+  facts.forEach((f,i)=>{
+    if(i) parts.push('<span class="sep"></span>');
+    parts.push('<span>'+f+'</span>');
+  });
+  return '<div class="v-facts">'+parts.join('')+'</div>';
+}
+
+function render(id){
+  const d = TEXTS[id];
+  if(!d){ vbody.innerHTML = ''; return; }
+  let head = '';
+  if(d.kind === 'text'){
+    head = '<div class="v-text">'+d.body+'</div><div class="v-fade"></div>';
+  } else if(d.kind === 'image'){
+    head = '<div class="v-mat"><svg viewBox="0 0 288 180"><use href="#shot"/></svg></div>';
+  } else if(d.kind === 'code'){
+    head = '<div class="v-text mono" style="white-space:pre-wrap">'+d.code.replace(/&/g,'&amp;').replace(/</g,'&lt;')+'</div>';
+  } else if(d.kind === 'link'){
+    head = '<div class="v-text">'+d.domain+'<br><span style="color:var(--ink3-d); font-size:12.5px">'+d.url+'</span></div>';
+  } else if(d.kind === 'files'){
+    head = d.files.map(f=>'<div class="v-file"><span class="fi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M6 3.4h7l5 5v12.2H6z"/><path d="M13 3.4v5h5"/></svg></span><span class="fn">'+f[0]+'</span><span class="fs">'+f[1]+'</span></div>').join('');
+  }
+  vbody.innerHTML = head + factsLine(d.facts);
+}
+
+function select(id){
+  current = id;
+  list.querySelectorAll('.card[data-id]').forEach(c=>{
+    c.classList.toggle('sel', Number(c.dataset.id) === id);
+  });
+  render(id);
+}
+
+list.addEventListener('click', e=>{
+  const card = e.target.closest('.card[data-id]');
+  if(card) select(Number(card.dataset.id));
+});
+
+list.addEventListener('dblclick', e=>{
+  const card = e.target.closest('.card[data-id]');
+  if(card){
+    const vb = e.target.closest('.view');
+    // 双击即粘贴，稿子里只做视觉反馈
+    const el = card.querySelector('.t1');
+    if(el){ el.style.transition='none'; el.style.color='var(--accent-d)';
+      requestAnimationFrame(()=>{ el.style.transition='color .35s ease'; el.style.color=''; }); }
+  }
+});
+
+document.addEventListener('keydown', e=>{
+  const cards = [...list.querySelectorAll('.card[data-id]')];
+  const i = cards.findIndex(c=>Number(c.dataset.id) === current);
+  if(e.key === 'ArrowDown'){ e.preventDefault(); if(i < cards.length-1) select(Number(cards[i+1].dataset.id)); }
+  if(e.key === 'ArrowUp'){ e.preventDefault(); if(i > 0) select(Number(cards[i-1].dataset.id)); }
+  if(e.key === 'Tab'){
+    e.preventDefault();
+    const idx = queue.indexOf(current);
+    if(idx >= 0) queue.splice(idx,1); else queue.push(current);
+    syncQueue();
+  }
+});
+
+function syncQueue(){
+  list.querySelectorAll('.card[data-id]').forEach(c=>{
+    const id = Number(c.dataset.id);
+    const pos = queue.indexOf(id);
+    c.classList.toggle('queued', pos >= 0);
+    const q = c.querySelector('.q');
+    if(q) q.textContent = pos >= 0 ? String(pos+1) : '';
+  });
+  queueChip.classList.toggle('on', queue.length > 0);
+  queueText.textContent = '队列 ' + queue.length;
+}
+
+document.getElementById('pinBtn').addEventListener('click', function(){
+  this.classList.toggle('on');
+  const card = list.querySelector('.card[data-id="'+current+'"]');
+  if(card) card.classList.toggle('pinned');
+});
+
+const want = location.hash.replace('#','');
+select(TEXTS[want] ? Number(want) : 1);
+syncQueue();
+</script>
+</body>
+</html>

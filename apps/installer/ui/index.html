@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Winova 安装程序</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <!-- Left Architectural Stage (#0B1518) -->
+    <aside class="stage" data-tauri-drag-region>
+      <div class="stage-glow" aria-hidden="true"></div>
+
+      <header class="brand" data-tauri-drag-region>
+        <svg class="brand-mark" viewBox="0 0 256 256" width="34" height="34" aria-hidden="true">
+          <rect width="256" height="256" rx="58" fill="#13242A" stroke="rgba(242,243,237,0.14)" stroke-width="6"/>
+          <g transform="rotate(-8 128 107)">
+            <path d="M94 56H160L180 76V140Q180 158 162 158H94Q76 158 76 140V74Q76 56 94 56Z" fill="#F2F3ED"/>
+          </g>
+          <rect x="44" y="182" width="168" height="28" rx="14" fill="#00B8D9"/>
+        </svg>
+        <div class="brand-meta">
+          <span class="brand-name">Winova</span>
+          <span class="brand-ver" id="brand-version">0.1.9</span>
+        </div>
+      </header>
+
+      <!-- Visual 1: Interactive Miniature Desktop (Install Setup) -->
+      <div class="stage-hero" id="stage-desktop">
+        <div class="mini-screen" id="mini-screen">
+          <div class="mini-wallpaper"></div>
+
+          <!-- Top Menu Bar + Dynamic Island -->
+          <div class="mini-menubar" id="mini-menubar">
+            <div class="mini-mb-left">
+              <span class="mini-mb-dot"></span>
+              <span class="mini-mb-line short"></span>
+              <span class="mini-mb-line"></span>
+            </div>
+            <div class="mini-island">
+              <span class="mini-island-pulse"></span>
+              <span class="mini-island-bar"></span>
+            </div>
+            <div class="mini-mb-right">
+              <span class="mini-mb-line short"></span>
+            </div>
+          </div>
+
+          <!-- Miniature Fileman Window -->
+          <div class="mini-fileman" id="mini-fileman">
+            <div class="mini-fm-tabs">
+              <span class="mini-fm-tab active">寻访</span>
+              <span class="mini-fm-tab">下载</span>
+              <span class="mini-fm-dots"><i></i><i></i><i></i></span>
+            </div>
+            <div class="mini-fm-body">
+              <div class="mini-fm-side">
+                <span></span><span></span><span></span>
+              </div>
+              <div class="mini-fm-grid">
+                <div class="mini-folder"></div>
+                <div class="mini-folder accent"></div>
+                <div class="mini-folder"></div>
+                <div class="mini-folder"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Miniature Spotlight / Index Pill -->
+          <div class="mini-search" id="mini-search">
+            <span class="mini-search-icon"></span>
+            <span class="mini-search-text">Win + S 秒搜全盘</span>
+            <span class="mini-search-badge" id="mini-index-badge">单份索引</span>
+          </div>
+
+          <!-- Miniature Dock -->
+          <div class="mini-dock" id="mini-dock">
+            <span class="mini-app c1"></span>
+            <span class="mini-app c2 active"></span>
+            <span class="mini-app c3"></span>
+            <span class="mini-app c4 active"></span>
+            <span class="mini-dock-sep"></span>
+            <span class="mini-app c5"></span>
+          </div>
+        </div>
+
+        <p class="stage-caption" id="stage-caption">
+          独立桌面外壳环境，登录后替代资源管理器常驻，支持随时一键还原。
+        </p>
+      </div>
+
+      <!-- Visual 2: Circular Telemetry Gauge (Installing / Uninstalling) -->
+      <div class="stage-hero hidden" id="stage-progress">
+        <div class="ring-wrap">
+          <svg class="ring-svg" viewBox="0 0 144 144" width="144" height="144">
+            <circle class="ring-track" cx="72" cy="72" r="58" />
+            <circle class="ring-arc" id="ring-arc" cx="72" cy="72" r="58" />
+          </svg>
+          <div class="ring-center">
+            <span class="ring-pct" id="ring-pct">0%</span>
+            <span class="ring-sub" id="ring-sub">准备中</span>
+          </div>
+        </div>
+        <p class="stage-caption" id="stage-progress-detail">
+          正在写入程序并配置系统组件，原有注册表与服务状态将自动备份。
+        </p>
+      </div>
+
+      <!-- Visual 3: Uninstall Restoration Diagram -->
+      <div class="stage-hero hidden" id="stage-uninstall">
+        <div class="restore-visual">
+          <div class="restore-node from">
+            <span class="restore-badge">Winova</span>
+          </div>
+          <div class="restore-track">
+            <span class="restore-chevron"></span>
+          </div>
+          <div class="restore-node to">
+            <span class="restore-badge win">Windows</span>
+          </div>
+        </div>
+        <p class="stage-caption">
+          将完整撤销登录外壳、文件夹重定向与索引改动，并立即恢复 Windows 原生桌面。
+        </p>
+      </div>
+
+      <!-- Bottom Safety Reassurance -->
+      <footer class="stage-safety">
+        <svg viewBox="0 0 20 20" width="16" height="16" fill="none" aria-hidden="true">
+          <path d="M10 2.2L16.5 4.8V9.7C16.5 13.7 13.7 16.8 10 18C6.3 16.8 3.5 13.7 3.5 9.7V4.8L10 2.2Z" stroke="#00B8D9" stroke-width="1.5" stroke-linejoin="round"/>
+          <path d="M7.3 10.1L9.2 12L12.9 8.2" stroke="#00B8D9" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>内置「恢复 Windows 外壳」急救脚本与完整卸载回滚，随时回到原生桌面。</span>
+      </footer>
+    </aside>
+
+    <!-- Right Action Sheet (#F6F8F9) -->
+    <main class="sheet">
+      <div class="titlebar" data-tauri-drag-region>
+        <span class="preview-pill hidden" id="preview-pill">界面预览模式</span>
+        <div class="win-controls">
+          <button class="win-btn" id="btn-min" title="最小化" aria-label="最小化">
+            <svg viewBox="0 0 12 12" width="11" height="11"><line x1="2" y1="6" x2="10" y2="6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+          </button>
+          <button class="win-btn close" id="btn-close" title="关闭" aria-label="关闭">
+            <svg viewBox="0 0 12 12" width="11" height="11"><path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- VIEW 1: INSTALL CONFIG -->
+      <section class="view" id="view-install">
+        <div class="view-head">
+          <h1>安装 Winova 桌面环境</h1>
+          <p class="subtitle">自定义安装目录与系统接管选项，所有改动均可在卸载时自动还原。</p>
+        </div>
+
+        <div class="field-group">
+          <div class="field-label-row">
+            <label for="install-dir">安装位置</label>
+            <span class="size-hint" id="payload-size-hint">核心组件约 28 MB</span>
+          </div>
+          <div class="path-box">
+            <input id="install-dir" type="text" value="C:\Program Files\Winova" spellcheck="false" />
+            <button class="btn-subtle" id="btn-browse" type="button">浏览</button>
+          </div>
+        </div>
+
+        <div class="field-group options-group">
+          <div class="field-label-row">
+            <span>系统接管与索引选项</span>
+            <span class="size-hint" id="wsearch-status-hint">按需开关，不强制修改</span>
+          </div>
+
+          <div class="options-table">
+            <label class="opt-row">
+              <div class="opt-copy">
+                <span class="opt-title">接管登录外壳</span>
+                <span class="opt-desc">重启后由 Winova 替代 explorer.exe 桌面与任务栏</span>
+              </div>
+              <input type="checkbox" class="toggle" id="opt-shell" checked />
+            </label>
+
+            <label class="opt-row">
+              <div class="opt-copy">
+                <span class="opt-title">寻访接管文件夹与「在文件夹中显示」</span>
+                <span class="opt-desc">拦截打开文件夹与定位文件调用，统一交由寻访打开</span>
+              </div>
+              <input type="checkbox" class="toggle" id="opt-fileman" checked />
+            </label>
+
+            <label class="opt-row">
+              <div class="opt-copy">
+                <span class="opt-title">启用 Winova 极速文件索引</span>
+                <span class="opt-desc">注册 NTFS MFT 增量索引任务，支持 Win + S 全盘秒搜</span>
+              </div>
+              <input type="checkbox" class="toggle" id="opt-index" checked />
+            </label>
+
+            <label class="opt-row sub-row" id="row-wsearch">
+              <div class="opt-copy">
+                <span class="opt-title">
+                  停用 Windows 原生索引服务 (WSearch)
+                  <span class="tag-rec">推荐</span>
+                </span>
+                <span class="opt-desc">避免与 Winova 双份索引重复占用内存与磁盘；卸载或恢复时自动还原</span>
+              </div>
+              <input type="checkbox" class="toggle" id="opt-wsearch" checked />
+            </label>
+
+            <label class="opt-row">
+              <div class="opt-copy">
+                <span class="opt-title">在桌面放置「恢复 Windows 外壳」快捷方式</span>
+                <span class="opt-desc">随时双击即可切回原生 Windows 桌面</span>
+              </div>
+              <input type="checkbox" class="toggle" id="opt-recovery" checked />
+            </label>
+          </div>
+        </div>
+
+        <div class="error-banner hidden" id="install-error"></div>
+
+        <div class="view-foot">
+          <button class="link-btn" id="btn-license" type="button">AGPL-3.0 开源许可</button>
+          <button class="btn-primary" id="btn-start-install" type="button">开始安装</button>
+        </div>
+      </section>
+
+      <!-- VIEW 2: PROGRESS -->
+      <section class="view hidden" id="view-progress">
+        <div class="view-head">
+          <h1 id="progress-title">正在安装 Winova</h1>
+          <p class="subtitle" id="progress-detail">准备解压核心组件...</p>
+        </div>
+
+        <div class="progress-bar-wrap">
+          <div class="progress-bar-fill" id="progress-bar-fill"></div>
+        </div>
+
+        <ol class="step-list" id="step-list"></ol>
+
+        <div class="view-foot">
+          <span class="foot-note">请稍候，通常在 5–10 秒内完成。</span>
+        </div>
+      </section>
+
+      <!-- VIEW 3: INSTALL DONE -->
+      <section class="view hidden" id="view-done">
+        <div class="view-head">
+          <div class="done-badge">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none">
+              <path d="M4.5 10.3L8.2 14L15.5 6.5" stroke="#129A63" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>安装完成</span>
+          </div>
+          <h1>Winova 已准备就绪</h1>
+          <p class="subtitle">重启电脑后将直接进入 Winova 桌面，原有系统配置已安全备份。</p>
+        </div>
+
+        <div class="summary-sheet" id="done-summary"></div>
+
+        <div class="warn-box hidden" id="done-warnings"></div>
+
+        <div class="view-foot">
+          <button class="btn-secondary" id="btn-later" type="button">稍后手动重启</button>
+          <button class="btn-primary" id="btn-reboot" type="button">立即重启电脑</button>
+        </div>
+      </section>
+
+      <!-- VIEW 4: UNINSTALL -->
+      <section class="view hidden" id="view-uninstall">
+        <div class="view-head">
+          <h1>卸载 Winova 并还原系统</h1>
+          <p class="subtitle">将恢复全部系统设置并立即启动 Windows 资源管理器桌面。</p>
+        </div>
+
+        <div class="field-group">
+          <div class="field-label-row">
+            <span>目标安装目录</span>
+          </div>
+          <div class="readonly-path" id="uninstall-dir">C:\Program Files\Winova</div>
+        </div>
+
+        <div class="restore-list">
+          <div class="restore-item"><i class="dot"></i><span>将登录外壳还原为 <code>explorer.exe</code>，移除自启动与守护项</span></div>
+          <div class="restore-item"><i class="dot"></i><span>移除 Explorer IFEO 重定向、文件夹关联与 ShellHost 宿主</span></div>
+          <div class="restore-item"><i class="dot"></i><span>卸载 Winova 索引计划任务，并按备份还原 Windows Search (WSearch)</span></div>
+          <div class="restore-item"><i class="dot"></i><span>立即拉回 Windows 原生桌面，并清理程序目录与快捷方式</span></div>
+        </div>
+
+        <div class="error-banner hidden" id="uninstall-error"></div>
+
+        <div class="view-foot">
+          <button class="btn-secondary" id="btn-cancel-uninstall" type="button">取消</button>
+          <button class="btn-danger" id="btn-start-uninstall" type="button">卸载并还原系统</button>
+        </div>
+      </section>
+
+      <!-- VIEW 5: UNINSTALL DONE -->
+      <section class="view hidden" id="view-uninstall-done">
+        <div class="view-head">
+          <div class="done-badge">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none">
+              <path d="M4.5 10.3L8.2 14L15.5 6.5" stroke="#129A63" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>已还原系统</span>
+          </div>
+          <h1>Winova 已卸载完成</h1>
+          <p class="subtitle">Windows 原生外壳与系统索引设置已还原，关闭此窗口后将清理残留目录。</p>
+        </div>
+
+        <div class="summary-sheet" id="uninstall-summary"></div>
+
+        <div class="view-foot">
+          <span></span>
+          <button class="btn-primary" id="btn-uninstall-close" type="button">完成并退出</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- License Modal -->
+  <div class="modal-backdrop hidden" id="license-modal">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="license-title">
+      <h2 id="license-title">开源许可与测试说明</h2>
+      <p>Winova 采用 <strong>AGPL-3.0-or-later</strong> 开源许可证，完整条款随安装包解压至安装目录 <code>LICENSE</code>，项目源代码公开托管于 GitHub。</p>
+      <p>本程序属于桌面外壳替代方案。卸载或双击桌面「恢复 Windows 外壳」快捷方式，均可完整还原注册表与 Windows Search 服务状态。</p>
+      <div class="modal-actions">
+        <button class="btn-primary" id="btn-license-ok" type="button">我知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

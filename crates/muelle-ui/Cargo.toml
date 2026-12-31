@@ -1,0 +1,13 @@
+[package]
+name = "muelle-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+muelle-canvas.workspace = true
+muelle-shell.workspace = true
