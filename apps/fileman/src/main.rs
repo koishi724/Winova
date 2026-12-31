@@ -88,8 +88,10 @@ use windows::{
                 GetWindowThreadProcessId, GetCursorPos, SetCursor, LoadCursorW, LoadIconW,
                 IDC_ARROW, IDC_HAND, IDC_IBEAM, WM_SETCURSOR,
                 HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
-                HTTOPLEFT, HTTOPRIGHT, IsIconic, KillTimer, MINMAXINFO, MSG, PM_NOREMOVE,
-                PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW, SW_RESTORE,
+                HTTOPLEFT, HTTOPRIGHT, IsIconic, KillTimer, MINMAXINFO, MSG, NCCALCSIZE_PARAMS,
+                PM_NOREMOVE,
+                PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW, SC_MAXIMIZE,
+                SC_MINIMIZE, SC_RESTORE, SIZE_MINIMIZED, SW_RESTORE,
                 SW_SHOW, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
                 SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
                 SetWindowPos, ShowWindow, TranslateMessage, WA_INACTIVE, WM_ACTIVATE,
@@ -99,7 +101,7 @@ use windows::{
                 WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
                 WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
                 WM_NCCALCSIZE, WM_NCHITTEST, WM_QUIT, WM_RBUTTONDOWN, WM_SETTINGCHANGE, WM_SIZE,
-                WM_SYSKEYDOWN,
+                WM_SYSCOMMAND, WM_SYSKEYDOWN,
                 WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZEBOX,
                 WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME, WaitMessage,
             },
@@ -4977,32 +4979,34 @@ impl App {
         let maximized = is_maximized(self.hwnd);
         // The dots read red / green / blue from the left: close, maximise,
         // minimise — the macOS meanings, with blue standing in for yellow.
+        //
+        // Post rather than calling `ShowWindow` / `DestroyWindow` synchronously:
+        // `caption` runs inside `with_app_cell`'s `RefCell<App>` borrow, so a
+        // synchronous `ShowWindow(SW_MAXIMIZE)` re-enters `proc` with
+        // `WM_GETMINMAXINFO` / `WM_NCCALCSIZE` / `WM_SIZE` while the borrow is
+        // still held and those messages would be silently dropped.
         match index {
             0 => {
-                // SAFETY: closing is a normal window message.
+                // SAFETY: Posting WM_CLOSE to our own live window.
                 unsafe {
-                    let _ = DestroyWindow(self.hwnd);
-                };
+                    let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
             }
             1 => {
-                // SAFETY: as above.
+                let cmd = if maximized { SC_RESTORE } else { SC_MAXIMIZE } as usize;
+                // SAFETY: Posting WM_SYSCOMMAND to our own live window.
                 unsafe {
-                    let _ = ShowWindow(
-                        self.hwnd,
-                        if maximized {
-                            windows::Win32::UI::WindowsAndMessaging::SW_RESTORE
-                        } else {
-                            windows::Win32::UI::WindowsAndMessaging::SW_MAXIMIZE
-                        },
-                    );
+                    let _ = PostMessageW(Some(self.hwnd), WM_SYSCOMMAND, WPARAM(cmd), LPARAM(0));
                 }
             }
             _ => {
-                // SAFETY: the window is live; minimising needs no other state.
+                // SAFETY: Posting WM_SYSCOMMAND(SC_MINIMIZE) to our own live window.
                 unsafe {
-                    let _ = ShowWindow(
-                        self.hwnd,
-                        windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE,
+                    let _ = PostMessageW(
+                        Some(self.hwnd),
+                        WM_SYSCOMMAND,
+                        WPARAM(SC_MINIMIZE as usize),
+                        LPARAM(0),
                     );
                 }
             }
@@ -5255,26 +5259,34 @@ impl App {
     // -----------------------------------------------------------------------
 
     fn sync_size(&mut self) -> Result<()> {
+        if unsafe { IsIconic(self.hwnd).as_bool() } {
+            return Ok(());
+        }
         self.scale = scale_of(self.hwnd);
         let (width, height) = client_size(self.hwnd, self.scale);
-        if (width, height) == (self.width, self.height) && self.canvas.scale() == self.scale {
+        if width <= 0.0 || height <= 0.0 {
+            return Ok(());
+        }
+        let px_w = (width * self.scale).round().max(1.0) as u32;
+        let px_h = (height * self.scale).round().max(1.0) as u32;
+        if (width, height) == (self.width, self.height)
+            && self.canvas.scale() == self.scale
+            && self.canvas.width() == px_w
+            && self.canvas.height() == px_h
+        {
             return Ok(());
         }
         self.width = width;
         self.height = height;
         self.canvas.set_scale(self.scale);
-        let rebuilt = self.canvas.resize(
-            &self.device,
-            (width * self.scale) as u32,
-            (height * self.scale) as u32,
-        )?;
+        let rebuilt = self.canvas.resize(&self.device, px_w, px_h)?;
         if rebuilt && let Some(visual) = &self.visual {
             let brush = self.canvas.brush(&self.device)?;
             visual.SetBrush(&brush)?;
         }
         let pixels = Vector2 {
-            X: width * self.scale,
-            Y: height * self.scale,
+            X: px_w as f32,
+            Y: px_h as f32,
         };
         if let Some(visual) = &self.visual {
             visual.SetSize(pixels)?;
@@ -5625,7 +5637,9 @@ impl App {
                 Some(LRESULT(0))
             }
             WM_SIZE => {
-                let _ = self.sync_size();
+                if w.0 != SIZE_MINIMIZED as usize {
+                    let _ = self.sync_size();
+                }
                 None
             }
             WM_MOUSEMOVE => {
@@ -6686,6 +6700,55 @@ fn reclaim_foreground(window: HWND, activated: bool) {
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // Handle stateless frame geometry messages before `with_app_cell` so
+    // nested/re-entrant Win32 resizes (maximize, snap, DPI) can never lose
+    // frameless client sizing or work-area bounds to an active `RefCell` borrow.
+    if msg == WM_NCCALCSIZE && w.0 != 0 {
+        // When a `WS_THICKFRAME` frameless window maximizes, Windows inflates
+        // its outer rect ~8px beyond the monitor work area so the invisible
+        // sizing border hangs off-screen. Clamp the client rect back to
+        // `rcWork` so no pixels of the tab bar or sidebar clip off-edge.
+        if is_maximized(hwnd) {
+            let params = l.0 as *mut NCCALCSIZE_PARAMS;
+            if !params.is_null() {
+                // SAFETY: `lParam` points to a writable `NCCALCSIZE_PARAMS` when `wParam != 0`.
+                unsafe {
+                    let mut monitor = MONITORINFO {
+                        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    let handle = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                    if GetMonitorInfoW(handle, &raw mut monitor).as_bool() {
+                        (*params).rgrc[0] = monitor.rcWork;
+                    }
+                }
+            }
+        }
+        return LRESULT(0);
+    }
+    if msg == WM_GETMINMAXINFO {
+        let info = l.0 as *mut MINMAXINFO;
+        if !info.is_null() {
+            // SAFETY: Windows supplies a valid writable `*mut MINMAXINFO` for
+            // the duration of `WM_GETMINMAXINFO`.
+            unsafe {
+                let mut monitor = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                let handle = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                if GetMonitorInfoW(handle, &raw mut monitor).as_bool() {
+                    let work = monitor.rcWork;
+                    let full = monitor.rcMonitor;
+                    (*info).ptMaxPosition.x = work.left - full.left;
+                    (*info).ptMaxPosition.y = work.top - full.top;
+                    (*info).ptMaxSize.x = work.right - work.left;
+                    (*info).ptMaxSize.y = work.bottom - work.top;
+                }
+            }
+            return LRESULT(0);
+        }
+    }
     // Another start of the browser handing over what it was asked to show.
     if msg == WM_COPYDATA {
         // SAFETY: `WM_COPYDATA` guarantees the struct and its bytes are valid
@@ -7403,6 +7466,7 @@ fn main() -> Result<()> {
             last = now;
             let (need_draw, gliding) = {
                 let mut app = app_cell.borrow_mut();
+                let _ = app.sync_size();
                 let gliding = app.scroll.animate(dt);
                 let need = app.dirty || gliding;
                 if need {

@@ -304,6 +304,27 @@ pub fn restack_above() {
     }
 }
 
+/// Called by `app.rs` when fullscreen state transitions so the Dynamic Island
+/// hides immediately before an exclusive-fullscreen app switches display mode,
+/// even if the game's window is smaller than the desktop resolution.
+pub fn set_fullscreen(active: bool) {
+    if !ENABLED.load(Ordering::Acquire) || WINDOW.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    if active {
+        ISLAND.with(|cell| {
+            if let Ok(mut g) = cell.try_borrow_mut()
+                && let Some(island) = g.as_mut()
+            {
+                island.expanded = None;
+                island.hide_immediately();
+            }
+        });
+    } else {
+        post(FOREGROUND_CHANGED);
+    }
+}
+
 /// Dismisses any expanded Dynamic Island card (e.g. on `Esc`). Thread-safe.
 pub fn dismiss_expanded() {
     if EXPANDED.load(Ordering::Acquire) {
@@ -500,6 +521,12 @@ struct DynamicIsland {
     eq_bars: Vec<ShapeVisual>,
     eq_phase: f32,
 
+    // Music expanded progress bar fill (zero-alloc live DComp geometry update)
+    music_progress_geom: Option<CompositionRoundedRectangleGeometry>,
+    music_progress_visual: Option<ShapeVisual>,
+    music_progress_rail: (f32, f32, f32, f32),
+    music_indet_phase: f32,
+
     // Springs (logical px)
     w_spring: Spring2,
     h_spring: Spring2,
@@ -656,6 +683,10 @@ impl DynamicIsland {
             split_content,
             eq_bars: Vec::new(),
             eq_phase: 0.0,
+            music_progress_geom: None,
+            music_progress_visual: None,
+            music_progress_rail: (0.0, 0.0, 0.0, 0.0),
+            music_indet_phase: 0.0,
             w_spring: Spring2::new(96.0),
             h_spring: Spring2::new(COMPACT_H),
             r_spring: Spring2::new(COMPACT_RADIUS),
@@ -1268,16 +1299,66 @@ impl DynamicIsland {
         }
     }
 
+    fn needs_live_music_progress(&self) -> bool {
+        self.expanded == Some(SlotKind::Music)
+            && self.music_progress_geom.is_some()
+            && self.track.as_ref().is_some_and(|t| t.playing)
+    }
+
+    fn update_music_progress(&mut self, dt: f32) -> bool {
+        let Some(geom) = &self.music_progress_geom else {
+            return false;
+        };
+        let Some(track) = &self.track else {
+            return false;
+        };
+        let (rail_x, rail_y, rail_w, rail_h) = self.music_progress_rail;
+        if rail_w <= 0.0 || rail_h <= 0.0 {
+            return false;
+        }
+        if let Some(frac) = track.progress_fraction(Instant::now()) {
+            let fill_w = if frac > 0.001 {
+                (rail_w * frac).max(rail_h).min(rail_w)
+            } else {
+                0.0
+            };
+            let _ = geom.SetSize(Vector2::new(fill_w, rail_h));
+            if let Some(v) = &self.music_progress_visual {
+                let _ = v.SetOffset(Vector3::new(rail_x, rail_y, 0.0));
+                let _ = v.SetSize(Vector2::new(fill_w.max(1.0), rail_h));
+            }
+            return track.playing;
+        }
+        // Fallback when player does not publish SMTC duration: glide a soft
+        // indeterminate highlight smoothly while playing instead of freezing.
+        if track.playing {
+            self.music_indet_phase = (self.music_indet_phase + dt * 0.55) % 1.0;
+            let seg_w = (rail_w * 0.28).max(rail_h * 2.0);
+            let travel = (rail_w - seg_w).max(0.0);
+            let eased = 0.5 - 0.5 * (self.music_indet_phase * std::f32::consts::TAU).cos();
+            let offset_x = rail_x + travel * eased;
+            let _ = geom.SetSize(Vector2::new(seg_w, rail_h));
+            if let Some(v) = &self.music_progress_visual {
+                let _ = v.SetOffset(Vector3::new(offset_x, rail_y, 0.0));
+                let _ = v.SetSize(Vector2::new(seg_w, rail_h));
+            }
+            return true;
+        }
+        let _ = geom.SetSize(Vector2::new(0.0, rail_h));
+        false
+    }
+
     fn start_anim_timer(&mut self) {
-        if self.instant() {
+        if self.instant() && !self.needs_live_music_progress() {
             let _ = self.step_frame();
             return;
         }
         self.last_frame = Instant::now();
         if !self.animating {
             self.animating = true;
+            let interval = if self.instant() { 120 } else { FRAME_MS };
             unsafe {
-                SetTimer(Some(self.hwnd), ANIM_TIMER, FRAME_MS, None);
+                SetTimer(Some(self.hwnd), ANIM_TIMER, interval, None);
             }
         }
     }
@@ -1343,6 +1424,10 @@ impl DynamicIsland {
                     let _ = bar.SetOffset(Vector3::new(off.X, (center_y - h / 2.0).round(), 0.0));
                 }
             }
+            busy = true;
+        }
+
+        if self.update_music_progress(dt) {
             busy = true;
         }
 
@@ -1457,6 +1542,8 @@ impl DynamicIsland {
         self.pill_content.Children()?.RemoveAll()?;
         self.split_content.Children()?.RemoveAll()?;
         self.eq_bars.clear();
+        self.music_progress_geom = None;
+        self.music_progress_visual = None;
         self.hits.clear();
         self._labels.clear();
 
@@ -1874,17 +1961,50 @@ impl DynamicIsland {
             self.eq_bars.push(bar);
         }
 
-        // Middle subtle ambient rail
+        // Middle live playback progress rail (updated per frame via DComp geometry)
         let rail_x = self.px(20.0);
         let rail_w = w - self.px(40.0);
         let rail_y = self.px(92.0);
         let rail_h = self.px(4.0);
-        add_rounded_shape(&c, &layers, rail_x, rail_y, rail_w, rail_h, rail_h / 2.0, rgba(255, 255, 255, 28), None)?;
-        if track.playing {
-            add_rounded_shape(&c, &layers, rail_x, rail_y, rail_w * 0.42, rail_h, rail_h / 2.0, rgba(255, 255, 255, 165), None)?;
-        }
+        add_rounded_shape(&c, &layers, rail_x, rail_y, rail_w, rail_h, rail_h / 2.0, rgba(255, 255, 255, 30), None)?;
+        let initial_frac = track.progress_fraction(Instant::now());
+        let (init_x, init_w) = match initial_frac {
+            Some(frac) => {
+                let fw = if frac > 0.001 {
+                    (rail_w * frac).max(rail_h).min(rail_w)
+                } else {
+                    0.0
+                };
+                (rail_x, fw)
+            }
+            None if track.playing => {
+                let seg_w = (rail_w * 0.28).max(rail_h * 2.0);
+                let travel = (rail_w - seg_w).max(0.0);
+                let eased = 0.5 - 0.5 * (self.music_indet_phase * std::f32::consts::TAU).cos();
+                (rail_x + travel * eased, seg_w)
+            }
+            None => (rail_x, 0.0),
+        };
+        let fill_color = if track.playing {
+            rgba(255, 255, 255, 200)
+        } else {
+            rgba(255, 255, 255, 115)
+        };
+        let fill_geom = c.CreateRoundedRectangleGeometry()?;
+        fill_geom.SetSize(Vector2::new(init_w, rail_h))?;
+        fill_geom.SetCornerRadius(Vector2::new(rail_h / 2.0, rail_h / 2.0))?;
+        let fill_shape = c.CreateSpriteShapeWithGeometry(&fill_geom)?;
+        fill_shape.SetFillBrush(&c.CreateColorBrushWithColor(fill_color)?)?;
+        let fill_visual = c.CreateShapeVisual()?;
+        fill_visual.SetSize(Vector2::new(init_w.max(1.0), rail_h))?;
+        fill_visual.SetOffset(Vector3::new(init_x, rail_y, 0.0))?;
+        fill_visual.Shapes()?.Append(&fill_shape)?;
+        layers.InsertAtTop(&fill_visual)?;
+        self.music_progress_geom = Some(fill_geom);
+        self.music_progress_visual = Some(fill_visual);
+        self.music_progress_rail = (rail_x, rail_y, rail_w, rail_h);
 
-        // Bottom centered Apple transport controls using crisp Phosphor vector symbols!
+        // Bottom centered Apple transport controls — clean icon-only glyphs (no circle backdrop)
         let btn_size = self.px(38.0);
         let btn_y = h - self.px(12.0) - btn_size;
         let gap = self.px(24.0);
@@ -1896,19 +2016,13 @@ impl DynamicIsland {
         } else {
             symbol::PLAY_FILL_W
         };
-        let buttons: [(&'static [u8], f32, HitAction, bool, bool); 3] = [
-            (symbol::SKIP_PREV_FILL_W, 20.0, HitAction::MusicPrev, track.previous, false),
-            (play_sym, 24.0, HitAction::MusicToggle, track.toggle, true),
-            (symbol::SKIP_NEXT_FILL_W, 20.0, HitAction::MusicNext, track.next, false),
+        let buttons: [(&'static [u8], f32, HitAction, bool); 3] = [
+            (symbol::SKIP_PREV_FILL_W, 22.0, HitAction::MusicPrev, track.previous),
+            (play_sym, 26.0, HitAction::MusicToggle, track.toggle),
+            (symbol::SKIP_NEXT_FILL_W, 22.0, HitAction::MusicNext, track.next),
         ];
-        for (i, (sym_bytes, icon_pt, action, enabled, primary_btn)) in buttons.into_iter().enumerate() {
+        for (i, (sym_bytes, icon_pt, action, enabled)) in buttons.into_iter().enumerate() {
             let bx = start_x + i as f32 * (btn_size + gap);
-            let fill = if primary_btn {
-                rgba(255, 255, 255, 32)
-            } else {
-                rgba(255, 255, 255, 14)
-            };
-            add_rounded_shape(&c, &layers, bx, btn_y, btn_size, btn_size, btn_size / 2.0, fill, None)?;
             let icon_px = self.px(icon_pt);
             let brush = gfx.symbol_brush(sym_bytes, icon_px.max(16.0) as u32)?;
             let v = c.CreateSpriteVisual()?;

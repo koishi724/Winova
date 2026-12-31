@@ -6,7 +6,7 @@ members = ["crates/*", "apps/dock", "apps/fileman", "apps/index", "apps/installe
 version = "0.1.9"
 edition = "2024"
 license = "AGPL-3.0-or-later"
-authors = ["Nourisher", "Muelle contributors"]
+authors = ["koishi724 <lastelsie@163.com>"]
 
 [workspace.dependencies]
 anyhow = "1"

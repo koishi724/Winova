@@ -242,6 +242,11 @@ fn suppressed() -> bool {
 /// the dock uses to take itself off the screen (`App::update_fullscreen`), so
 /// the bar, the dock and this card cannot disagree about who owns the display.
 pub(crate) fn fullscreen_app() -> bool {
+    // Also honor the dock's own fullscreen tracking (e.g. a 1280×960 exclusive
+    // game on a 1920×1080 monitor before its mode switch finishes).
+    if crate::app::is_fullscreen_active() {
+        return true;
+    }
     // SAFETY: reads a shell state flag; no pointers and nothing to free.
     let state = unsafe { SHQueryUserNotificationState() };
     if matches!(

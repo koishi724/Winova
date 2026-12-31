@@ -15,7 +15,7 @@
 - 新增玻璃模式配置（`glass` = system/dark/light/solid，`glassOpacity` 20–100），Dock 与顶栏共用，设置页可调。
 - 关闭上游自动更新：配置 v2 迁移时禁用 `checkUpdates/autoUpdate`；设置页手动检查停用；Tauri updater 无 endpoints，避免被替换回 Muelle。
 - 开发期可通过环境变量 `ADVUI_KEEP_TASKBAR=1` 跳过接管 Windows 任务栏，便于截图和调试。
-- workspace 许可改为 AGPL-3.0-or-later，作者字段保留 Muelle contributors。
+- workspace 许可改为 AGPL-3.0-or-later，上游 MIT 许可证全文保留在根目录 `LICENSE-MUELLE`。
 
 ## 托盘宿主协议（Cairo Desktop 参考）
 

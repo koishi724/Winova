@@ -491,8 +491,15 @@ static SYNC_PENDING: AtomicBool = AtomicBool::new(false);
 /// The window in front before the Alt+Tab switcher opened.
 static LAST_FRONT: AtomicIsize = AtomicIsize::new(0);
 /// Currently tracked fullscreen foreground window (0 when not fullscreen), used
-/// to O(1)-filter `EVENT_OBJECT_LOCATIONCHANGE`.
+/// to O(1)-filter `EVENT_OBJECT_LOCATIONCHANGE` and synchronize HUD/Island
+/// suppression for non-native-resolution exclusive fullscreen games.
 static FULLSCREEN_FRONT: AtomicIsize = AtomicIsize::new(0);
+
+/// Returns `true` when the dock is currently yielding the screen to a
+/// fullscreen application or game (including pre-handoff before mode switch).
+pub(crate) fn is_fullscreen_active() -> bool {
+    FULLSCREEN_FRONT.load(Ordering::Acquire) != 0
+}
 /// When the menu bar may rejoin the topmost band at the latest, in
 /// `GetTickCount64` milliseconds.
 /// Snapshot of the tray icon process right-clicked most recently so
@@ -584,6 +591,9 @@ enum Outside {
     /// Launch (or focus) Winova's file manager rather than a shell parsing name.
     OpenFileManager,
     Activate(Vec<isize>),
+    /// Activates a fullscreen / display-sized game via the native Alt+Tab
+    /// kernel switch path after Winova's shell surfaces have already yielded.
+    ActivateFullscreen(Vec<isize>),
     /// Restores a window after its genie; keep DWM's transition disabled.
     ActivateAfterGenie(Vec<isize>),
     Minimize(Vec<isize>),
@@ -1151,6 +1161,10 @@ struct App {
     fullscreen: bool,
     /// Current fullscreen foreground HWND (`0` when not fullscreen).
     fullscreen_front: isize,
+    /// Brief grace window after clicking a fullscreen game on the Dock so an
+    /// intermediate foreground event during `SwitchToThisWindow` never pops
+    /// the Dock/MenuBar/Island back over the restoring swap chain.
+    fullscreen_handoff: Option<(isize, Instant)>,
     /// Scoped `EVENT_OBJECT_LOCATIONCHANGE` hook attached only while a
     /// fullscreen app owns the screen so Esc/F11 exits return on the first frame.
     fullscreen_loc_hook: HWINEVENTHOOK,
@@ -1478,16 +1492,17 @@ fn window_rect(hwnd: HWND) -> Option<RECT> {
 }
 
 fn place(hwnd: HWND, zone: &RECT, visible: bool) -> Result<()> {
-    let show = if visible {
-        SWP_SHOWWINDOW
+    let (after, show) = if visible {
+        // The Dock floats over the launcher, as it does on a Mac: the launcher
+        // blurs what is behind it and the Dock is in front, not part of the
+        // backdrop. Both are topmost, so raising the Dock puts it above the
+        // launcher whenever the shell is restacked.
+        (HWND_TOPMOST, SWP_SHOWWINDOW)
     } else {
-        SWP_HIDEWINDOW
+        // Never poke `HWND_TOPMOST` when hiding a shell surface (especially
+        // when yielding to an exclusive-fullscreen game).
+        (HWND_NOTOPMOST, SWP_HIDEWINDOW)
     };
-    // The Dock floats over the launcher, as it does on a Mac: the launcher
-    // blurs what is behind it and the Dock is in front, not part of the
-    // backdrop. Both are topmost, so raising the Dock puts it above the
-    // launcher whenever the shell is restacked.
-    let after = HWND_TOPMOST;
     // SAFETY: `hwnd` is one of our live windows.
     unsafe {
         SetWindowPos(
@@ -3392,6 +3407,20 @@ impl App {
     /// returns with the system's restore animation (the next `sync` turns
     /// them off again).
     fn activating(&mut self, windows: Vec<isize>) -> Option<Outside> {
+        // If we are switching into a fullscreen / exclusive-display game (such
+        // as CS2), yield every topmost shell surface (Dynamic Island, MenuBar,
+        // Dock) *before* handing foreground to the game so DXGI never sees a
+        // topmost overlay mid-`SetFullscreenState(TRUE)` and bounces back to
+        // the desktop.
+        let game = self.game_window();
+        if let Some(fs_hwnd) = windows
+            .iter()
+            .copied()
+            .find(|&hwnd| self.display_sized(hwnd) || game == Some(hwnd))
+        {
+            self.prepare_fullscreen_handoff(fs_hwnd);
+            return Some(Outside::ActivateFullscreen(windows));
+        }
         if self.start_restore_flight(&windows) {
             // `tick` restores the window when the genie reaches full size.
             return None;
@@ -3405,6 +3434,31 @@ impl App {
         Some(Outside::Activate(windows))
     }
 
+    /// Drops all topmost Winova shell surfaces out of the way immediately
+    /// before activating a fullscreen game from the Dock.
+    fn prepare_fullscreen_handoff(&mut self, target: isize) {
+        self.close_preview();
+        self.fullscreen = true;
+        self.fullscreen_front = target;
+        self.fullscreen_handoff = Some((target, Instant::now() + Duration::from_millis(650)));
+        FULLSCREEN_FRONT.store(target, Ordering::Release);
+        self.hovering = false;
+        self.amount = Spring::at(0.0, HOVER_OMEGA);
+        self.press = None;
+        self.drag = None;
+        // SAFETY: Killing/starting timers on our own live UI window.
+        unsafe {
+            let _ = KillTimer(Some(self.input), HOVER_WATCH_TIMER);
+            SetTimer(Some(self.input), FULLSCREEN_TIMER, FULLSCREEN_RECHECK_MS, None);
+        }
+        crate::island::set_fullscreen(true);
+        if let Some(bar) = &mut self.menubar {
+            let _ = bar.set_fullscreen(true, target);
+        }
+        let _ = self.place_windows();
+        self.sync_plate_capture_pause();
+    }
+
     /// The activation has been carried out: retire the window's dock entry
     /// now, so the bar shrinks with a spring while the window settles and its
     /// thumbnail is not left to flash as the restore flight is dropped.
@@ -3414,7 +3468,9 @@ impl App {
         self.minimized.retain(|hwnd| {
             !windows.contains(hwnd) || unsafe { IsIconic(HWND(*hwnd as *mut _)).as_bool() }
         });
-        if self.minimized.len() == before {
+        // Never rebuild the dock or republish `SPI_SETWORKAREA` while yielding
+        // to a fullscreen game: both disturb an in-progress exclusive swap chain.
+        if self.fullscreen || self.minimized.len() == before {
             return;
         }
         self.sync_window_thumbs();
@@ -4550,13 +4606,15 @@ impl App {
             // `TrackMouseEvent`) or collapse immediately if the pointer already
             // left the hover zone.
             let result = self.on_click()?;
-            let mut point = POINT::default();
-            if unsafe { GetCursorPos(&mut point) }.is_ok() {
-                self.leave_if_outside(point)?;
-            }
-            if self.hovering {
-                let _ = self.track_leave();
-                self.arm_hover_watch();
+            if !self.fullscreen {
+                let mut point = POINT::default();
+                if unsafe { GetCursorPos(&mut point) }.is_ok() {
+                    self.leave_if_outside(point)?;
+                }
+                if self.hovering {
+                    let _ = self.track_leave();
+                    self.arm_hover_watch();
+                }
             }
             return Ok(result);
         };
@@ -6322,8 +6380,21 @@ impl App {
         let quiet = self
             .settled
             .is_some_and(|until| Instant::now() < until);
+        let handoff_target = match self.fullscreen_handoff {
+            Some((target, _)) if target == front && !tracker::is_iconic(front) => {
+                self.fullscreen_handoff = None;
+                None
+            }
+            Some((target, until)) if Instant::now() < until => Some(target),
+            Some(_) => {
+                self.fullscreen_handoff = None;
+                None
+            }
+            None => None,
+        };
         let fullscreen = in_front
             || tracker::foreground_is_fullscreen(monitor.screen)
+            || handoff_target.is_some()
             || (quiet && self.fullscreen);
         if player.is_none() {
             // No game owns the screen any more, so the next full-screen window
@@ -6383,7 +6454,11 @@ impl App {
                 SetTimer(Some(self.input), FULLSCREEN_TIMER, FULLSCREEN_RECHECK_MS, None);
             }
         }
-        let next_front = if fullscreen { front } else { 0 };
+        let next_front = if fullscreen {
+            handoff_target.unwrap_or(front)
+        } else {
+            0
+        };
         if fullscreen != self.fullscreen || (fullscreen && next_front != self.fullscreen_front) {
             let sizes = tracker::current_mode_size();
             let front_rect = tracker::resting_rect(front);
@@ -6400,6 +6475,8 @@ impl App {
             let previous_front = self.fullscreen_front;
             self.fullscreen = fullscreen;
             self.fullscreen_front = next_front;
+            FULLSCREEN_FRONT.store(next_front, Ordering::Release);
+            crate::island::set_fullscreen(fullscreen);
             if fullscreen {
                 self.hovering = false;
                 self.amount = Spring::at(0.0, HOVER_OMEGA);
@@ -6409,6 +6486,7 @@ impl App {
             if let Err(error) = self.place_windows() {
                 self.fullscreen = previous;
                 self.fullscreen_front = previous_front;
+                FULLSCREEN_FRONT.store(previous_front, Ordering::Release);
                 return Err(error);
             }
             self.sync_plate_capture_pause();
@@ -7612,6 +7690,13 @@ fn run_outside(outside: Outside) {
                 Ok(())
             });
         }
+        Outside::ActivateFullscreen(windows) => {
+            launcher::activate_fullscreen(&windows);
+            with_app("activar pantalla completa", move |app| {
+                app.after_activate(&windows);
+                Ok(())
+            });
+        }
         Outside::ActivateAfterGenie(windows) => {
             // The target remains minimized throughout the genie. Reassert the
             // DWM hint immediately before the one real restore request too.
@@ -7891,9 +7976,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 app.setup_plate_capture();
                 app.update_fullscreen()
             });
-            // SAFETY: `hwnd` is our window; scheduling the same timer resets it,
-            // which also republishes the work area through `place`.
-            unsafe { SetTimer(Some(hwnd), REFRESH_TIMER, REFRESH_DELAY_MS, None) };
+            // Skip scheduling `REFRESH_TIMER` (which rebuilds the dock and
+            // broadcasts `SPI_SETWORKAREA`) while a fullscreen game is active
+            // and switching display modes; the dock refreshes on fullscreen exit.
+            if !is_fullscreen_active() {
+                // SAFETY: `hwnd` is our window; scheduling the same timer resets it,
+                // which also republishes the work area through `place`.
+                unsafe { SetTimer(Some(hwnd), REFRESH_TIMER, REFRESH_DELAY_MS, None) };
+            }
         }
         WM_SETTINGCHANGE | WM_DPICHANGED | WM_DWMCOLORIZATIONCOLORCHANGED => {
             // SAFETY: `hwnd` is our window; scheduling the same timer resets it.
@@ -8665,6 +8755,7 @@ pub fn run() -> Result<()> {
             work_area: WorkArea::new(),
             fullscreen: false,
             fullscreen_front: 0,
+            fullscreen_handoff: None,
             fullscreen_loc_hook: HWINEVENTHOOK::default(),
             fullscreen_loc_target: (0, 0),
             repair: None,

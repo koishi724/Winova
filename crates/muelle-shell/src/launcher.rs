@@ -456,6 +456,7 @@ pub fn activate(windows: &[isize]) {
         else {
             return;
         };
+        allow_foreground();
         // A minimized window is restored *before* it is made foreground. The
         // other order gives it the focus while it still reports no client
         // area, and an app that reacts to being activated by sizing itself to
@@ -485,6 +486,10 @@ pub fn activate(windows: &[isize]) {
             }
         }
         if !bring_to_front(front) {
+            // The dock is `WS_EX_NOACTIVATE`, so Windows' foreground lock can
+            // refuse a plain `SetForegroundWindow` from it; fall back to the
+            // native Alt+Tab switch call.
+            SwitchToThisWindow(front, true);
             return;
         }
         // Foreground activation is asynchronous across input queues. Wait
@@ -503,6 +508,30 @@ pub fn activate(windows: &[isize]) {
             return;
         }
         stack_group_behind(front, windows, || GetForegroundWindow());
+    }
+}
+
+/// Switches to a fullscreen / exclusive-display window (such as CS2 or a
+/// borderless game) using the exact single-shot kernel path native Alt+Tab
+/// uses (`SwitchToThisWindow(hwnd, true)`).
+///
+/// Using `ShowWindowAsync(SW_RESTORE)` + a blocking `SendMessageTimeoutW` loop
+/// + `SetForegroundWindow` from a `WS_EX_NOACTIVATE` dock stalls the shell UI
+/// thread while the game is calling `IDXGISwapChain::SetFullscreenState(TRUE)`
+/// and races Windows' foreground lock, causing the game to flash back to the
+/// desktop once.
+pub fn activate_fullscreen(windows: &[isize]) {
+    let handles = || windows.iter().map(|&raw| HWND(raw as *mut _));
+    // SAFETY: Read-only handle check and standard Win32 Alt+Tab activation.
+    unsafe {
+        let Some(front) = handles()
+            .find(|&hwnd| IsWindow(Some(hwnd)).as_bool() && !IsIconic(hwnd).as_bool())
+            .or_else(|| handles().find(|&hwnd| IsWindow(Some(hwnd)).as_bool()))
+        else {
+            return;
+        };
+        allow_foreground();
+        SwitchToThisWindow(front, true);
     }
 }
 

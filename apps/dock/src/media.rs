@@ -43,6 +43,7 @@ use windows_future::IAsyncOperation;
 const SESSION: u8 = 1;
 const TRACK: u8 = 2;
 const PLAYBACK: u8 = 4;
+const TIMELINE: u8 = 8;
 const TIMEOUT: Duration = Duration::from_secs(3);
 /// Some players publish the new title before the new cover. For this long
 /// after a track change, keep asking for the thumbnail so a late picture
@@ -103,6 +104,52 @@ pub enum Control {
     Next,
 }
 
+/// Playback timeline snapshot anchored to a monotonic local clock so UI
+/// surfaces can interpolate smooth progress at display refresh rate without
+/// polling SMTC.
+#[derive(Clone, Copy, Debug)]
+pub struct Timeline {
+    /// Raw position reported by SMTC relative to `StartTime`, in ms.
+    pub raw_position_ms: u64,
+    /// Position adjusted for `LastUpdatedTime` at `anchored_at`, in ms.
+    pub position_ms: u64,
+    /// Total track duration (`EndTime - StartTime`), in ms. Always `> 0`.
+    pub duration_ms: u64,
+    /// SMTC `LastUpdatedTime.UniversalTime` (100ns ticks), used for change detection.
+    pub last_updated: i64,
+    /// Playback speed multiplier (normally `1.0`).
+    pub rate: f32,
+    /// Local monotonic instant at which `position_ms` was exact.
+    pub anchored_at: Instant,
+}
+
+impl PartialEq for Timeline {
+    fn eq(&self, other: &Self) -> bool {
+        self.raw_position_ms == other.raw_position_ms
+            && self.duration_ms == other.duration_ms
+            && self.last_updated == other.last_updated
+            && self.rate.to_bits() == other.rate.to_bits()
+    }
+}
+
+impl Timeline {
+    /// Interpolated playback progress in `0.0..=1.0` at `now`.
+    #[must_use]
+    pub fn fraction_at(&self, now: Instant, playing: bool) -> f32 {
+        if self.duration_ms == 0 {
+            return 0.0;
+        }
+        let elapsed_ms = if playing {
+            let dt = now.saturating_duration_since(self.anchored_at);
+            (dt.as_secs_f64() * 1000.0 * f64::from(self.rate)).max(0.0)
+        } else {
+            0.0
+        };
+        let pos = (self.position_ms as f64 + elapsed_ms).min(self.duration_ms as f64);
+        (pos / self.duration_ms as f64).clamp(0.0, 1.0) as f32
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Track {
     generation: u64,
@@ -115,6 +162,18 @@ pub struct Track {
     /// Identifies the album art in `Watch::artwork`; 0 when the player has
     /// none. Kept as a token so `Track` stays cheap to compare on every event.
     pub art: u64,
+    /// SMTC timeline properties when published by the player (`None` for live
+    /// streams or fallback window-title players without duration).
+    pub timeline: Option<Timeline>,
+}
+
+impl Track {
+    /// Returns live playback progress in `0.0..=1.0`, or `None` when the
+    /// player does not publish a finite timeline.
+    #[must_use]
+    pub fn progress_fraction(&self, now: Instant) -> Option<f32> {
+        self.timeline.map(|t| t.fraction_at(now, self.playing))
+    }
 }
 
 /// Decoded album art, published by the media worker and collected by the UI.
@@ -277,6 +336,7 @@ struct Current {
     session: Session,
     track_event: Option<i64>,
     playback_event: Option<i64>,
+    timeline_event: Option<i64>,
     title: String,
     artist: String,
     art: u64,
@@ -296,6 +356,7 @@ impl Current {
     fn new(session: Session, events: &Events) -> Self {
         let track = events.clone();
         let playback = events.clone();
+        let timeline = events.clone();
         let track_event = session
             .MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
                 track.mark(TRACK);
@@ -308,10 +369,17 @@ impl Current {
                 Ok(())
             }))
             .ok();
+        let timeline_event = session
+            .TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                timeline.mark(TIMELINE);
+                Ok(())
+            }))
+            .ok();
         Self {
             session,
             track_event,
             playback_event,
+            timeline_event,
             title: String::new(),
             artist: String::new(),
             art: 0,
@@ -392,13 +460,56 @@ impl Current {
             .is_some_and(|status| matches!(status, Status::Playing))
     }
 
-    fn snapshot(&self, generation: u64) -> Option<Track> {        let info = self.session.GetPlaybackInfo().ok()?;
+    fn read_timeline(&self, playing: bool, rate: f32) -> Option<Timeline> {
+        let props = self.session.GetTimelineProperties().ok()?;
+        let start = props.StartTime().ok()?.Duration;
+        let end = props.EndTime().ok()?.Duration;
+        let pos = props.Position().ok()?.Duration;
+        let last_updated = props
+            .LastUpdatedTime()
+            .ok()
+            .map_or(0, |dt| dt.UniversalTime);
+        let span = end.saturating_sub(start);
+        if span <= 0 {
+            return None;
+        }
+        let duration_ms = (span / 10_000) as u64;
+        if duration_ms == 0 {
+            return None;
+        }
+        let raw_position_ms = (pos.saturating_sub(start).clamp(0, span) / 10_000) as u64;
+        let position_ms = compute_anchored_position_ms(
+            raw_position_ms,
+            duration_ms,
+            last_updated,
+            current_filetime_100ns(),
+            playing,
+            rate,
+        );
+        Some(Timeline {
+            raw_position_ms,
+            position_ms,
+            duration_ms,
+            last_updated,
+            rate,
+            anchored_at: Instant::now(),
+        })
+    }
+
+    fn snapshot(&self, generation: u64) -> Option<Track> {
+        let info = self.session.GetPlaybackInfo().ok()?;
         let status = info.PlaybackStatus().ok()?;
         if !matches!(status, Status::Playing | Status::Paused | Status::Changing) {
             return None;
         }
         let playing = matches!(status, Status::Playing | Status::Changing);
         let controls = info.Controls().ok()?;
+        let rate = info
+            .PlaybackRate()
+            .ok()
+            .and_then(|r| r.Value().ok())
+            .map_or(1.0, |v| (v as f32).clamp(0.25, 4.0));
+        let timeline = self.read_timeline(playing, rate);
         Some(Track {
             generation,
             title: self.title.clone(),
@@ -414,6 +525,7 @@ impl Current {
                 }
                 .unwrap_or(false),
             art: self.art,
+            timeline,
         })
     }
 
@@ -456,7 +568,41 @@ impl Drop for Current {
         if let Some(token) = self.playback_event {
             let _ = self.session.RemovePlaybackInfoChanged(token);
         }
+        if let Some(token) = self.timeline_event {
+            let _ = self.session.RemoveTimelinePropertiesChanged(token);
+        }
     }
+}
+
+/// Current UTC wall clock in Windows FILETIME 100ns ticks (matching
+/// `Windows.Foundation.DateTime.UniversalTime`).
+fn current_filetime_100ns() -> i64 {
+    use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+    // SAFETY: Pure read of the system clock into a stack FILETIME.
+    let ft = unsafe { GetSystemTimeAsFileTime() };
+    ((i64::from(ft.dwHighDateTime)) << 32) | i64::from(ft.dwLowDateTime)
+}
+
+/// Advances a reported SMTC position by `(now - last_updated) * rate` while
+/// playing, ignoring invalid/stale timestamps so a misbehaving player never
+/// jumps straight to 100%.
+fn compute_anchored_position_ms(
+    raw_position_ms: u64,
+    duration_ms: u64,
+    last_updated_100ns: i64,
+    now_100ns: i64,
+    playing: bool,
+    rate: f32,
+) -> u64 {
+    if !playing || last_updated_100ns <= 0 || now_100ns <= last_updated_100ns {
+        return raw_position_ms.min(duration_ms);
+    }
+    let lag_ms = ((now_100ns - last_updated_100ns) / 10_000) as u64;
+    if lag_ms > duration_ms.saturating_add(10_000) {
+        return raw_position_ms.min(duration_ms);
+    }
+    let delta = (lag_ms as f64 * f64::from(rate)).max(0.0) as u64;
+    raw_position_ms.saturating_add(delta).min(duration_ms)
 }
 
 /// Reads the whole thumbnail. Covers are tens of kilobytes; anything past the
@@ -629,6 +775,7 @@ fn fallback_track(sounding: &mut HashMap<u32, Instant>) -> Option<(u32, String, 
             toggle: true,
             next: true,
             art: 0,
+            timeline: None,
         };
         // A title written as "Track - Artist" is what a player produces when
         // it has something to say; a bare title on a hidden window is a
@@ -899,6 +1046,37 @@ fn run(
 #[cfg(test)]
 mod native_probe {
     use super::*;
+
+    #[test]
+    fn timeline_fraction_advances_when_playing_and_holds_when_paused() {
+        let base = Instant::now();
+        let tl = Timeline {
+            raw_position_ms: 30_000,
+            position_ms: 30_000,
+            duration_ms: 120_000,
+            last_updated: 1_000_000,
+            rate: 1.0,
+            anchored_at: base,
+        };
+        assert!((tl.fraction_at(base, true) - 0.25).abs() < 1e-4);
+        assert!((tl.fraction_at(base + Duration::from_secs(30), true) - 0.5).abs() < 1e-4);
+        assert!((tl.fraction_at(base + Duration::from_secs(30), false) - 0.25).abs() < 1e-4);
+        assert!((tl.fraction_at(base + Duration::from_secs(200), true) - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn anchored_position_applies_valid_lag_and_ignores_stale_epoch() {
+        let now = 133_800_000_000_000_000i64;
+        // 5 seconds after last_updated at 1.0x
+        let pos = compute_anchored_position_ms(10_000, 180_000, now - 50_000_000, now, true, 1.0);
+        assert_eq!(pos, 15_000);
+        // Paused does not advance
+        let paused = compute_anchored_position_ms(10_000, 180_000, now - 50_000_000, now, false, 1.0);
+        assert_eq!(paused, 10_000);
+        // Unset LastUpdatedTime (0) keeps raw position
+        let unset = compute_anchored_position_ms(10_000, 180_000, 0, now, true, 1.0);
+        assert_eq!(unset, 10_000);
+    }
 
     #[test]
     fn a_window_title_becomes_track_and_artist() {
