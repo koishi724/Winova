@@ -35,6 +35,7 @@ use crate::panel_clock::PanelClock;
 use muelle_shell::{
     apps::{self, AppEntry},
     clipboard::{self, Summary},
+    content_client,
     controls,
     icon_cache::IconCache,
     icons::IconImage,
@@ -230,7 +231,82 @@ const WM_APP_RECENT_DOCS: u32 = 0x8000 + 46;
 /// Posted by the `?` natural-language AI worker (400ms debounce, off UI thread).
 const WM_APP_NL_AI: u32 = 0x8000 + 47;
 
-type FileSearchJob = (isize, u64, String, Option<crate::search_nl::NlQuery>);
+type FileSearchJob = (isize, u64, String, Option<crate::search_nl::NlQuery>, ContentJobMode);
+type FileSearchPayload = (u64, Vec<FoundFile>, Vec<(String, String)>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContentJobMode {
+    Off,
+    Auto,
+    Only,
+}
+
+/// Recognises explicit content-search prefixes: `in:`, `内容:`, `content:`.
+/// Returns the remaining body keyword query (trimmed).
+fn content_prefix_query(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    let low = trimmed.to_ascii_lowercase();
+    for prefix in ["in:", "content:"] {
+        if let Some(rest) = low.strip_prefix(prefix) {
+            let consumed = trimmed.len() - rest.len();
+            return Some(trimmed[consumed..].trim());
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("内容:") {
+        return Some(rest.trim());
+    }
+    None
+}
+
+/// Whether a plain query is eligible for automatic full-text supplement.
+fn content_auto_eligible(raw: &str) -> bool {
+    let q = raw.trim();
+    if q.chars().count() < 2 || q.starts_with(['?', '>', '@', '=']) {
+        return false;
+    }
+    content_prefix_query(q).is_none() && !is_pure_math_text(q)
+}
+
+fn is_pure_math_text(q: &str) -> bool {
+    let mut has_digit = false;
+    for c in q.chars() {
+        if c.is_ascii_digit() {
+            has_digit = true;
+        } else if !matches!(c, '+' | '-' | '*' | '/' | '(' | ')' | '.' | ',' | ' ' | '×' | '÷') {
+            return false;
+        }
+    }
+    has_digit
+}
+
+/// Merges up to `max_extra` full-text hits from `winova-content` into filename
+/// hits, skipping paths already present and recording `内容命中 · snippet`.
+fn merge_content_hits(
+    found: &mut Vec<FoundFile>,
+    snips: &mut Vec<(String, String)>,
+    query: &str,
+    max_extra: usize,
+) {
+    for h in content_client::search(query, 16) {
+        if snips.len() >= max_extra {
+            break;
+        }
+        let low = h.path.to_ascii_lowercase();
+        if found.iter().any(|f| f.path.to_ascii_lowercase() == low) {
+            continue;
+        }
+        let snippet = if h.snippet.trim().is_empty() {
+            "内容命中".to_owned()
+        } else {
+            format!("内容命中 · {}", h.snippet)
+        };
+        snips.push((low, snippet));
+        found.push(FoundFile {
+            path: h.path,
+            is_dir: false,
+        });
+    }
+}
 
 /// Persistent debounced file-search worker channel: avoids spawning a new OS
 /// thread + COM STA apartment on every keystroke.
@@ -253,35 +329,29 @@ fn run_index_search(query: &str, nl: Option<&crate::search_nl::NlQuery>) -> Vec<
         }
         queries.push(fallback);
     }
-    let cutoff = nl.modified_days.map(|days| {
-        let secs = days.max(0) as u64 * 86_400;
-        std::time::SystemTime::now()
-            .checked_sub(Duration::from_secs(secs))
-            .unwrap_or(std::time::UNIX_EPOCH)
-    });
+    // `file_matches` performs one combined `fs::metadata` check per candidate
+    // when size / mtime / age filters are present; this budget caps disk IO on
+    // the worker thread even when thousands of extension-only hits come back.
+    let needs_meta = crate::search_nl::needs_metadata(nl);
     let mut out: Vec<FoundFile> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut checked_stat = 0usize;
     'outer: for q in queries {
         for f in index_client::search(&q, 160) {
-            if f.is_dir || !crate::search_nl::file_matches(&f.path, nl) {
+            if f.is_dir {
                 continue;
             }
-            if !seen.insert(f.path.to_ascii_lowercase()) {
-                continue;
-            }
-            if let Some(cut) = cutoff {
+            if needs_meta {
                 checked_stat += 1;
                 if checked_stat > 800 {
                     break 'outer;
                 }
-                let modified = std::fs::metadata(&f.path)
-                    .and_then(|m| m.modified())
-                    .ok();
-                match modified {
-                    Some(mt) if mt >= cut => {}
-                    _ => continue,
-                }
+            }
+            if !crate::search_nl::file_matches(&f.path, nl) {
+                continue;
+            }
+            if !seen.insert(f.path.to_ascii_lowercase()) {
+                continue;
             }
             out.push(f);
             if out.len() >= 40 {
@@ -445,9 +515,27 @@ fn file_search_tx() -> Option<&'static mpsc::Sender<FileSearchJob>> {
                         Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     }
                 }
-                let (hwnd, seq, query, nl_filter) = latest;
-                let found = run_index_search(&query, nl_filter.as_ref());
-                let payload = Box::into_raw(Box::new((seq, found)));
+                let (hwnd, seq, query, nl_filter, content_mode) = latest;
+                let (found, content_snips) = match content_mode {
+                    ContentJobMode::Only => {
+                        let mut f = Vec::new();
+                        let mut s = Vec::new();
+                        if !query.trim().is_empty() {
+                            merge_content_hits(&mut f, &mut s, &query, 16);
+                        }
+                        (f, s)
+                    }
+                    mode => {
+                        let mut f = run_index_search(&query, nl_filter.as_ref());
+                        let mut s = Vec::new();
+                        if mode == ContentJobMode::Auto {
+                            merge_content_hits(&mut f, &mut s, &query, 8);
+                        }
+                        (f, s)
+                    }
+                };
+                let payload: *mut FileSearchPayload =
+                    Box::into_raw(Box::new((seq, found, content_snips)));
                 // SAFETY: Reclaimed immediately if `PostMessageW` fails.
                 let posted = unsafe {
                     PostMessageW(
@@ -927,6 +1015,8 @@ struct Panel {
     windows: Arc<Vec<OpenWindow>>,
     /// Latest hits from the index service, refreshed off-thread.
     files: Vec<FoundFile>,
+    /// Lowercased file path -> `内容命中 · …` subtitle for full-text matches.
+    content_snippets: HashMap<String, String>,
     /// The query `files` was asked for. Typing one more character must not
     /// restart a search that is already in flight for the same prefix.
     files_query: String,
@@ -1351,6 +1441,7 @@ impl Panel {
             apps: Arc::new(Vec::new()),
             windows: Arc::new(Vec::new()),
             files: Vec::new(),
+            content_snippets: HashMap::new(),
             files_query: String::new(),
             nl_ai_results: HashMap::new(),
             nl_ai_requested_for: String::new(),
@@ -1669,6 +1760,20 @@ impl Panel {
             (' ', raw_trimmed)
         };
         let scoped_query = scoped_raw.to_lowercase();
+        // Explicit full-text content search (`in:` / `内容:` / `content:`): the
+        // worker fills `self.files` with content hits whose filenames need not
+        // contain the query, so bypass filename scoring and show them directly.
+        if content_prefix_query(raw_trimmed).is_some() {
+            self.push_note(&mut top, "全文内容搜索 · 副标题为命中摘要，Enter 打开文件");
+            let file_hits: Vec<Hit> = (0..self.files.len()).map(Hit::File).collect();
+            self.push_group(&mut top, Group::Files, file_hits, FILE_LIMIT.max(16));
+            if self.files.is_empty() {
+                self.push_note(&mut top, "正在检索文档内容，或未找到匹配内容（请确认已开启全文内容搜索）。");
+            }
+            self.content_h = top + self.px(LIST_PAD);
+            self.selected = (!self.selectable.is_empty()).then_some(0);
+            return;
+        }
         // Natural-language system action: pin the matched Winova action first
         // and select it by default so Enter executes it immediately.
         if !raw_trimmed.starts_with(['>', '@', '='])
@@ -1894,6 +1999,9 @@ impl Panel {
         let file_ok = if is_question {
             q.action.is_none()
                 && (q.modified_days.is_some()
+                    || q.min_size_bytes.is_some()
+                    || q.max_size_bytes.is_some()
+                    || q.older_than_days.is_some()
                     || !q.extensions.is_empty()
                     || !crate::search_nl::filename_keywords(&q).is_empty())
         } else {
@@ -1921,7 +2029,10 @@ impl Panel {
         let nl = self.current_nl_filter();
         let nl_action_only = self.current_nl_action_hit().is_some()
             && nl.is_none();
-        let raw_query = if nl.is_some() || nl_action_only {
+        let content_explicit = content_prefix_query(&self.query);
+        let raw_query = if let Some(rest) = content_explicit {
+            format!("CONTENT:{rest}")
+        } else if nl.is_some() || nl_action_only {
             let trimmed = self.query.trim();
             let q_for_index = if let Some(q) = &nl {
                 let qs = crate::search_nl::index_queries(q);
@@ -1964,14 +2075,17 @@ impl Panel {
 
         if nl_action_only {
             self.files.clear();
+            self.content_snippets.clear();
             return;
         }
         if self.query.trim().is_empty() {
             self.files.clear();
+            self.content_snippets.clear();
             return;
         }
-        if !self.files_ready {
+        if !self.files_ready && content_explicit.is_none() {
             self.files.clear();
+            self.content_snippets.clear();
             probe_index(self.hwnd.0 as isize);
             return;
         }
@@ -1979,16 +2093,26 @@ impl Panel {
         self.file_seq = self.file_seq.wrapping_add(1);
         let seq = self.file_seq;
         let hwnd = self.hwnd.0 as isize;
-        let query_for_worker = if nl.is_some() {
+        let (query_for_worker, content_mode) = if let Some(rest) = content_explicit {
+            (rest.to_owned(), ContentJobMode::Only)
+        } else if nl.is_some() {
             // Worker ignores plain string in favor of `nl` structured queries.
-            nl.as_ref()
-                .and_then(|q| crate::search_nl::index_queries(q).into_iter().next())
-                .unwrap_or_else(|| raw_query.clone())
+            (
+                nl.as_ref()
+                    .and_then(|q| crate::search_nl::index_queries(q).into_iter().next())
+                    .unwrap_or_else(|| raw_query.clone()),
+                ContentJobMode::Off,
+            )
         } else {
-            self.query.trim().to_owned()
+            let mode = if content_auto_eligible(&self.query) {
+                ContentJobMode::Auto
+            } else {
+                ContentJobMode::Off
+            };
+            (self.query.trim().to_owned(), mode)
         };
         if let Some(tx) = file_search_tx() {
-            let _ = tx.send((hwnd, seq, query_for_worker, nl));
+            let _ = tx.send((hwnd, seq, query_for_worker, nl, content_mode));
         }
     }
 
@@ -3877,7 +4001,12 @@ impl Panel {
                 // left, which is what tells `D:\ProgramData` from
                 // `D:\Program Files`.
                 let sub = file
-                    .map(|file| file.parent().to_owned())
+                    .map(|file| {
+                        self.content_snippets
+                            .get(&file.path.to_ascii_lowercase())
+                            .cloned()
+                            .unwrap_or_else(|| file.parent().to_owned())
+                    })
                     .unwrap_or_default();
                 let badge = initial(&name);
                 (name, sub, self.palette.files_tile, badge)
@@ -4955,6 +5084,7 @@ impl Panel {
         // wait on a pipe to decide whether the file group exists.
         self.files_ready = INDEX_READY.load(Ordering::Acquire);
         self.files.clear();
+        self.content_snippets.clear();
         self.files_query.clear();
         self.query.clear();
         self.caret_index = 0;
@@ -6132,12 +6262,14 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM)
         WM_APP_FILES => {
             // SAFETY: the pointer was allocated by `request_files` and handed
             // over exactly once; taking it here frees it exactly once.
-            let (seq, found) = *unsafe { Box::from_raw(l.0 as *mut (u64, Vec<FoundFile>)) };
+            let (seq, found, snips) =
+                *unsafe { Box::from_raw(l.0 as *mut FileSearchPayload) };
             with_panel(|panel| {
                 // An older tag means a later keystroke already asked again;
                 // its answer is on the way and this one would only flash.
                 if seq == panel.file_seq {
                     panel.files = found;
+                    panel.content_snippets = snips.into_iter().collect();
                     panel.rebuild()?;
                 }
                 Ok(())
@@ -7093,5 +7225,26 @@ mod tests {
         // Two files with the same name stay apart: the difference is in the
         // head, which is exactly what an end-trim used to throw away.
         assert_ne!(fit_path(other, 380.0, 12.0), fitted);
+    }
+
+    #[test]
+    fn content_search_prefixes_and_auto_eligibility() {
+        assert_eq!(content_prefix_query("in:违约金"), Some("违约金"));
+        assert_eq!(content_prefix_query("CONTENT: report "), Some("report"));
+        assert_eq!(content_prefix_query("内容: 合同"), Some("合同"));
+        assert_eq!(content_prefix_query("content:"), Some(""));
+        assert_eq!(content_prefix_query("win:abc"), None);
+        assert_eq!(content_prefix_query("plain 内容"), None);
+
+        assert!(content_auto_eligible("违约金条款"));
+        assert!(content_auto_eligible("AI")); // 2 chars is allowed
+        assert!(content_auto_eligible("AI 助手"));
+        assert!(!content_auto_eligible("a"));
+        assert!(!content_auto_eligible("? 找上周文档"));
+        assert!(!content_auto_eligible("> 深色模式"));
+        assert!(!content_auto_eligible("@ 微信"));
+        assert!(!content_auto_eligible("= 12 * 34"));
+        assert!(!content_auto_eligible("12 * 34"));
+        assert!(!content_auto_eligible("in:合同"));
     }
 }

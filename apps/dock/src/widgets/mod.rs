@@ -31,7 +31,7 @@ use std::{
 };
 
 use anyhow::Result;
-use muelle_canvas::{Canvas, D2d, Device, Paint, Rect};
+use muelle_canvas::{Align, Canvas, D2d, Device, Paint, Rect, Weight};
 use muelle_shell::system::primary_monitor;
 use serde::{Deserialize, Serialize};
 use windows::{
@@ -75,6 +75,12 @@ const GAP: f32 = 16.0;
 const MARGIN: f32 = 24.0;
 /// Inside the column: below the menu bar, above the dock.
 const DROP: f32 = 16.0;
+/// Logical height reserved below every widget card for its centered caption
+/// (5 px top air + crisp 11.5 pt title, macOS desktop widget style).
+const CAPTION_H: f32 = 22.0;
+const CAPTION_GAP: f32 = 5.0;
+/// Vertical gap between one widget's caption and the next row's card.
+const ROW_GAP: f32 = 10.0;
 
 /// `WM_MOUSELEAVE`. The constant is not in the bindings this crate pulls in,
 /// and it is one number.
@@ -137,10 +143,14 @@ impl Pos {
 struct Grid {
     x: i32,
     y: i32,
-    /// A square, in physical pixels.
+    /// A square card, in physical pixels.
     side: i32,
-    /// One cell plus the gap.
+    /// Caption strip below each card, in physical pixels.
+    caption: i32,
+    /// Horizontal cell pitch (card + horizontal gap).
     pitch: i32,
+    /// Vertical cell pitch (card + caption + row gap).
+    row_pitch: i32,
     /// How many of them fit side by side: the whole screen, not just the
     /// sheet's two-column column.
     cols: i32,
@@ -148,13 +158,13 @@ struct Grid {
 
 impl Grid {
     fn origin(self, pos: Pos) -> (i32, i32) {
-        (self.x + pos.col * self.pitch, self.y + pos.row * self.pitch)
+        (self.x + pos.col * self.pitch, self.y + pos.row * self.row_pitch)
     }
 
     /// The nearest cell to a window position, clamped to the grid.
     fn cell_at(self, left: i32, top: i32, span: i32) -> Pos {
         let col = ((left - self.x) as f32 / self.pitch as f32).round() as i32;
-        let row = ((top - self.y) as f32 / self.pitch as f32).round() as i32;
+        let row = ((top - self.y) as f32 / self.row_pitch as f32).round() as i32;
         Pos::new(col.clamp(0, self.cols - span), row.clamp(0, ROWS - 1))
     }
 }
@@ -504,6 +514,20 @@ impl Kind {
         }
     }
 
+    /// Concise desktop caption shown centered underneath the widget card.
+    fn label(&self) -> &str {
+        match self {
+            Self::Clock(_) => "时钟",
+            Self::Occupancy(_) => "系统占用",
+            Self::Calendar(_) => "日历",
+            Self::Music(_) => "音乐",
+            Self::Weather(_) => "天气",
+            Self::Battery(_) => "设备电量",
+            Self::ScreenTime(_) => "使用时长",
+            Self::Extension(card) => card.label(),
+        }
+    }
+
     fn span(&self) -> i32 {
         // Every card is one square: the sheet's unit, and what the column is
         // measured in.
@@ -600,13 +624,14 @@ impl Widget {
             if editing {
                 close_disc(canvas, &look)?;
             }
+            paint_caption(canvas, &look, kind.label())?;
             Ok(())
         })
     }
 
     /// The grid moved — a monitor change, a resolution change, the dock
     /// resized — so the surface behind the card has to follow.
-    fn resize(&mut self, width: u32, height: u32, scale: f32) -> Result<()> {
+    fn resize(&mut self, width: u32, height: u32, card_height: u32, scale: f32) -> Result<()> {
         self.canvas.set_scale(scale);
         if !self.canvas.resize(&self.device, width, height)? {
             return Ok(());
@@ -616,6 +641,17 @@ impl Widget {
         self._sprite
             .SetSize(Vector2::new(width as f32, height as f32))?;
         self.root.SetSize(Vector2::new(width as f32, height as f32))?;
+        if let Some(bg) = &self.backdrop {
+            let _ = bg.SetSize(Vector2::new(width as f32, card_height as f32));
+            let radius = (self.look.radius() * scale).round();
+            if let Ok(geo) = bg.Compositor().and_then(|c| c.CreateRoundedRectangleGeometry()) {
+                let _ = geo.SetSize(Vector2::new(width as f32, card_height as f32));
+                let _ = geo.SetCornerRadius(Vector2::new(radius, radius));
+                if let Ok(clip) = bg.Compositor().and_then(|c| c.CreateGeometricClipWithGeometry(&geo)) {
+                    let _ = bg.SetClip(&clip);
+                }
+            }
+        }
         // The card's own layers, if it has any, are sized in logical units.
         let look = self.look;
         self.kind.resize(&look)
@@ -625,9 +661,40 @@ impl Widget {
         let span = self.kind.span();
         (
             span * grid.side + (span - 1) * (grid.pitch - grid.side),
-            grid.side,
+            grid.side + grid.caption,
         )
     }
+}
+
+/// Centered macOS-style desktop label floating directly underneath a widget
+/// card with a soft dark drop shadow so it stays legible on any wallpaper.
+fn paint_caption(canvas: &D2d, look: &Look, text: &str) -> Result<()> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    let style = card::cjk(11.5, Weight::Medium).align(Align::Center);
+    let y = look.side + CAPTION_GAP;
+    let h = (CAPTION_H - CAPTION_GAP).max(14.0);
+    // Soft shadow layer for contrast over bright wallpapers
+    canvas.text(
+        text,
+        Rect::new(0.0, y + 1.0, look.width, h),
+        &style,
+        &Paint::solid(card::rgba(0, 0, 0, 165)),
+    )?;
+    canvas.text(
+        text,
+        Rect::new(0.0, y + 0.5, look.width, h),
+        &style,
+        &Paint::solid(card::rgba(0, 0, 0, 80)),
+    )?;
+    // Crisp luminous white foreground
+    canvas.text(
+        text,
+        Rect::new(0.0, y, look.width, h),
+        &style,
+        &Paint::solid(card::rgba(255, 255, 255, 244)),
+    )
 }
 
 /// The remove disc: a plain circle with a cross, drawn where the card has
@@ -1045,7 +1112,7 @@ impl Host {
             self.widgets[index].look = look;
             let (x, y) = self.grid.origin(self.widgets[index].pos);
             let (width, height) = self.widgets[index].size(self.grid);
-            self.widgets[index].resize(width as u32, height as u32, self.scale)?;
+            self.widgets[index].resize(width as u32, height as u32, self.grid.side as u32, self.scale)?;
             // SAFETY: our own window; rectangle only.
             unsafe {
                 let _ = SetWindowPos(
@@ -1113,7 +1180,8 @@ fn create(
     make: impl FnOnce(HWND, &ContainerVisual) -> Result<Kind>,
 ) -> Result<Widget> {
     let width = span * grid.side + (span - 1) * (grid.pitch - grid.side);
-    let height = grid.side;
+    let card_height = grid.side;
+    let height = card_height + grid.caption;
     let (x, y) = grid.origin(pos);
     let hwnd = widget_window(x, y, width, height, look.dark)?;
 
@@ -1130,14 +1198,14 @@ fn create(
     let mut kind = make(hwnd, &root)?;
 
     let radius = (look.radius() * scale).round();
-    // Always build the rounded DWM live frosted glass backdrop behind every
-    // widget using the exact same `Theme::card_fill` recipe as Dock/Control Center
-    // so switching any widget to `Glass` at runtime gives real live GPU blur.
+    // Always build the rounded DWM live frosted glass backdrop behind ONLY the
+    // card square (`card_height`), leaving the bottom caption floating cleanly
+    // over the wallpaper without a glass plate behind the text.
     let backdrop = if let Ok(geo) = c.CreateRoundedRectangleGeometry() {
-        let _ = geo.SetSize(Vector2::new(width as f32, height as f32));
+        let _ = geo.SetSize(Vector2::new(width as f32, card_height as f32));
         let _ = geo.SetCornerRadius(Vector2::new(radius, radius));
         let container = c.CreateContainerVisual()?;
-        container.SetSize(Vector2::new(width as f32, height as f32))?;
+        container.SetSize(Vector2::new(width as f32, card_height as f32))?;
         if let Ok(clip) = c.CreateGeometricClipWithGeometry(&geo) {
             container.SetClip(&clip)?;
         }
@@ -1672,14 +1740,17 @@ const DEFAULTS: &[(&str, i32, Pos)] = &[
 
 fn grid(screen: RECT, scale: f32) -> Grid {
     let gap = (GAP * scale).round() as i32;
+    let caption = (CAPTION_H * scale).round() as i32;
+    let row_gap = (ROW_GAP * scale).round() as i32;
     let margin = (MARGIN * scale).round() as i32;
     let drop = (DROP * scale).round() as i32;
     let top = screen.top + bar_height() + drop;
     let bottom = dock_top().unwrap_or(screen.bottom - (120.0 * scale) as i32) - drop;
     let height = (bottom - top).max(gap * 6);
-    let side = ((height - (ROWS - 1) * gap) as f32 / ROWS as f32).floor();
+    let side = ((height - ROWS * caption - (ROWS - 1) * row_gap) as f32 / ROWS as f32).floor();
     let side = side.max(120.0 * scale) as i32;
     let pitch = side + gap;
+    let row_pitch = side + caption + row_gap;
     // The grid is the screen, not a column: a card can be put down anywhere
     // between the two margins, as many across as fit.
     let room = (screen.right - screen.left) - 2 * margin;
@@ -1692,7 +1763,9 @@ fn grid(screen: RECT, scale: f32) -> Grid {
         x: screen.left + margin + leftover / 2,
         y: top,
         side,
+        caption,
         pitch,
+        row_pitch,
         cols,
     }
 }

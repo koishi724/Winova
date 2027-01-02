@@ -31,6 +31,8 @@ pub const CONTENT_X: f32 = SIDEBAR;
 pub const HEADER_H: f32 = 27.0;
 /// First row of the list.
 pub const LIST_Y: f32 = BODY + HEADER_H;
+/// Extra strip at the top of the content card for the Inbox filter capsules.
+pub const INBOX_BAR_H: f32 = 34.0;
 /// Grid starts ten pixels into the card, with no header row.
 pub const GRID_Y: f32 = BODY + 10.0;
 pub const ROW: f32 = 34.0;
@@ -91,6 +93,10 @@ pub struct Layout {
     pub tabs: usize,
     /// Columns the stack is currently showing, live column included.
     pub columns: usize,
+    /// True when the flat "暂存与大文件" view is showing its capsule strip.
+    pub inbox: bool,
+    /// Active Inbox capsule index (0..4).
+    pub inbox_filter: usize,
 }
 
 impl Layout {
@@ -132,13 +138,32 @@ impl Layout {
         )
     }
 
+    fn inbox_offset(self) -> f32 {
+        if self.inbox { INBOX_BAR_H } else { 0.0 }
+    }
+
+    /// One of the four filter capsules in the top strip of the Inbox view.
+    pub fn inbox_pill(self, index: usize) -> Rect {
+        Rect::new(
+            CONTENT_X + 12.0 + index as f32 * 96.0,
+            BODY + 5.0,
+            88.0,
+            24.0,
+        )
+    }
+
+    pub fn header_hairline_y(self) -> f32 {
+        BODY + 27.0 + self.inbox_offset()
+    }
+
     pub fn list_rect(self) -> Rect {
+        let extra = self.inbox_offset();
         match self.view {
             View::Grid => Rect::new(
                 CONTENT_X,
-                GRID_Y,
+                GRID_Y + extra,
                 self.list_w(),
-                (self.height - STATUS_H - GRID_Y).max(0.0),
+                (self.height - STATUS_H - GRID_Y - extra).max(0.0),
             ),
             // The live column is the rightmost one.
             View::Column => {
@@ -153,9 +178,9 @@ impl Layout {
             }
             View::List => Rect::new(
                 CONTENT_X,
-                LIST_Y,
+                LIST_Y + extra,
                 self.list_w(),
-                (self.height - STATUS_H - LIST_Y).max(0.0),
+                (self.height - STATUS_H - LIST_Y - extra).max(0.0),
             ),
         }
     }
@@ -413,7 +438,7 @@ impl Layout {
 
     /// The header cell for a sort key: 0 name, 1 date, 2 size.
     pub fn header_cell(self, key: usize) -> Rect {
-        let y = BODY + 4.0;
+        let y = BODY + 4.0 + self.inbox_offset();
         match key {
             0 => Rect::new(CONTENT_X + 8.0, y, 140.0, 22.0),
             1 => Rect::new(self.date_x(), y, DATE_W, 22.0),
@@ -423,7 +448,7 @@ impl Layout {
 
     /// The kind column's label; the design leaves it unsortable.
     pub fn header_kind(self) -> Rect {
-        Rect::new(self.kind_x(), BODY + 4.0, TYPE_W, 22.0)
+        Rect::new(self.kind_x(), BODY + 4.0 + self.inbox_offset(), TYPE_W, 22.0)
     }
 
     // -----------------------------------------------------------------------
@@ -567,6 +592,8 @@ mod tests {
             view: View::List,
             tabs: 8,
             columns: 1,
+            inbox: false,
+            inbox_filter: 0,
         };
         let first = layout.tab(0);
         assert_eq!(first.x, Layout::TAB_START_X);
@@ -579,5 +606,46 @@ mod tests {
             plus.right(),
             dots_left
         );
+    }
+
+    #[test]
+    fn inbox_capsules_never_overlap_header_or_rows() {
+        for view in [View::List, View::Grid] {
+            let layout = Layout {
+                width: 1120.0,
+                height: 700.0,
+                inspector: false,
+                view,
+                tabs: 1,
+                columns: 1,
+                inbox: true,
+                inbox_filter: 2,
+            };
+            let last_pill = layout.inbox_pill(3);
+            let list = layout.list_rect();
+            let expected_y = if view == View::List { LIST_Y + INBOX_BAR_H } else { GRID_Y + INBOX_BAR_H };
+            assert_eq!(list.y, expected_y);
+            for i in 0..4 {
+                assert!(layout.inbox_pill(i).bottom() < list.y);
+            }
+            if view == View::List {
+                let header = layout.header_cell(0);
+                assert!(last_pill.bottom() <= header.y, "capsules sit above sort header");
+                assert!(header.bottom() <= list.y, "list starts below shifted header");
+            }
+        }
+        // Non-inbox layouts are pixel-identical to before.
+        let plain = Layout {
+            width: 1120.0,
+            height: 700.0,
+            inspector: false,
+            view: View::List,
+            tabs: 1,
+            columns: 1,
+            inbox: false,
+            inbox_filter: 0,
+        };
+        assert_eq!(plain.list_rect().y, LIST_Y);
+        assert_eq!(plain.header_hairline_y(), BODY + 27.0);
     }
 }

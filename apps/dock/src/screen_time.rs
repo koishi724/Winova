@@ -8,29 +8,42 @@
 use std::{
     collections::BTreeMap,
     fs,
+    mem::size_of,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use chrono::{Datelike, Local, NaiveDate, Timelike};
 use serde::{Deserialize, Serialize};
 use windows::Win32::{
     Foundation::{CloseHandle, HWND},
-    System::Threading::{
-        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-        QueryFullProcessImageNameW,
+    System::{
+        SystemInformation::GetTickCount,
+        Threading::{
+            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
+        },
     },
-    UI::WindowsAndMessaging::{GetClassNameW, GetWindowTextW, GetWindowThreadProcessId},
+    UI::{
+        Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+        WindowsAndMessaging::{GetClassNameW, GetWindowTextW, GetWindowThreadProcessId},
+    },
 };
 use windows::core::PWSTR;
 
 const KEEP_DAYS: i64 = 7;
 const FLUSH_SECS: u64 = 60;
+/// Five minutes without keyboard/mouse input ends the active grace window.
+const IDLE_LIMIT_SECS: u64 = 300;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct DayBucket {
     total_secs: u64,
+    /// Time with the desktop / shell surfaces in front: counts toward
+    /// `total_secs` and `hours`, never toward the Top Apps leaderboard.
+    #[serde(default)]
+    desktop_secs: u64,
     #[serde(default)]
     hours: Vec<u32>, // 24 entries when initialized
     #[serde(default)]
@@ -41,6 +54,18 @@ impl DayBucket {
     fn ensure_hours(&mut self) {
         if self.hours.len() != 24 {
             self.hours.resize(24, 0);
+        }
+    }
+
+    fn add_desktop_only(&mut self, hour: usize, secs: u64) {
+        if secs == 0 {
+            return;
+        }
+        self.ensure_hours();
+        self.desktop_secs = self.desktop_secs.saturating_add(secs);
+        self.total_secs = self.total_secs.saturating_add(secs);
+        if let Some(slot) = self.hours.get_mut(hour.min(23)) {
+            *slot = slot.saturating_add(secs.min(u32::MAX as u64) as u32);
         }
     }
 
@@ -89,6 +114,10 @@ struct ActiveSession {
     started_at: Instant,
     started_date: String,
     started_hour: usize,
+    is_desktop: bool,
+    /// Latched once the 5-minute idle grace window has been harvested, so an
+    /// unattended machine never accrues more seconds until real input returns.
+    idle_latched: bool,
 }
 
 struct Tracker {
@@ -151,15 +180,89 @@ fn load_store() -> Store {
         .and_then(|p| fs::read(p).ok())
         .and_then(|b| serde_json::from_slice::<Store>(&b).ok())
         .unwrap_or_default();
-    // Prune any previously recorded system hosts / installers / gibberish exes.
+    normalize_store(&mut store);
+    store
+}
+
+fn normalize_store(store: &mut Store) {
+    // Prune any previously recorded system hosts / installers / gibberish exes,
+    // while keeping the desktop-screen time in `desktop_secs` and `total_secs`.
     for bucket in store.days.values_mut() {
         bucket.apps.retain(|key, rec| {
             let exe = if rec.exe.is_empty() { key.as_str() } else { rec.exe.as_str() };
             !should_skip_app(&exe.to_lowercase(), "", &rec.name)
         });
-        bucket.total_secs = bucket.apps.values().map(|a| a.seconds).sum();
+        bucket.total_secs = bucket.desktop_secs.saturating_add(
+            bucket.apps.values().map(|a| a.seconds).sum::<u64>(),
+        );
+        bucket.ensure_hours();
     }
-    store
+}
+
+fn idle_secs() -> u64 {
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: `info` is a valid writable LASTINPUTINFO with cbSize populated.
+    if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+        return 0;
+    }
+    // SAFETY: monotonic millisecond tick; wrapping_sub handles the 49-day wrap.
+    let now = unsafe { GetTickCount() };
+    u64::from(now.wrapping_sub(info.dwTime)) / 1000
+}
+
+/// Pure idle-aware accrual for one flush/snapshot tick.
+///
+/// * Active (`idle <= 300` or fullscreen media): accrues wall time since the
+///   last tick; if returning from a latched idle stop, starts from the last
+///   real input instant so the unattended gap is never credited.
+/// * Crossing into idle (`idle > 300`): credits at most
+///   `raw_elapsed - (idle - 300)` once (the active span plus the 5-minute grace)
+///   and latches.
+/// * Already latched: accrues nothing until real input resumes.
+fn harvest_session(active: &mut ActiveSession, now: Instant, idle: u64, fullscreen: bool) -> u64 {
+    if fullscreen || idle <= IDLE_LIMIT_SECS {
+        if active.idle_latched {
+            let last_input = now.checked_sub(Duration::from_secs(idle)).unwrap_or(now);
+            active.started_at = active.started_at.max(last_input);
+            active.idle_latched = false;
+        }
+        let secs = now.duration_since(active.started_at).as_secs();
+        active.started_at = now;
+        return secs;
+    }
+    if active.idle_latched {
+        active.started_at = now;
+        return 0;
+    }
+    let raw_elapsed = now.duration_since(active.started_at).as_secs();
+    let credit = raw_elapsed.saturating_sub(idle.saturating_sub(IDLE_LIMIT_SECS));
+    active.idle_latched = true;
+    active.started_at = now;
+    credit
+}
+
+fn is_desktop_window_class(class: &str) -> bool {
+    matches!(
+        class,
+        "Progman"
+            | "WorkerW"
+            | "WinovaDesktop"
+            | "WinovaDesktopHit"
+            | "WinovaWidget"
+            | "WinovaWindow"
+            | "WinovaLaunchpad"
+            | "WinovaMenuBar"
+            | "WinovaSearch"
+            | "WinovaWallpaper"
+    )
+}
+
+fn is_lock_screen_exe(exe_lower: &str) -> bool {
+    let file = exe_lower.rsplit(['\\', '/']).next().unwrap_or(exe_lower);
+    matches!(file, "lockapp.exe" | "logonui.exe")
 }
 
 fn save_store(store: &Store) {
@@ -506,21 +609,32 @@ fn window_exe_and_title(hwnd: HWND) -> Option<(String, String, String)> {
 fn flush_active(t: &mut Tracker, force_save: bool) {
     let now_instant = Instant::now();
     let (now_date, now_hour) = today_and_hour();
+    let idle = idle_secs();
+    let fullscreen = crate::app::is_fullscreen_active();
     if let Some(mut active) = t.active.take() {
-        let elapsed = now_instant.duration_since(active.started_at).as_secs();
+        let elapsed = if t.paused {
+            active.started_at = now_instant;
+            active.idle_latched = false;
+            0
+        } else {
+            harvest_session(&mut active, now_instant, idle, fullscreen)
+        };
         if elapsed > 0 && elapsed < 12 * 3600 {
             let bucket = t.store.days.entry(active.started_date.clone()).or_default();
-            bucket.add(
-                active.started_hour,
-                &active.app_key,
-                &active.display_name,
-                &active.exe_path,
-                elapsed,
-            );
+            if active.is_desktop {
+                bucket.add_desktop_only(active.started_hour, elapsed);
+            } else {
+                bucket.add(
+                    active.started_hour,
+                    &active.app_key,
+                    &active.display_name,
+                    &active.exe_path,
+                    elapsed,
+                );
+            }
             t.dirty_secs = t.dirty_secs.saturating_add(elapsed);
         }
         if !t.paused {
-            active.started_at = now_instant;
             active.started_date = now_date;
             active.started_hour = now_hour;
             t.active = Some(active);
@@ -540,12 +654,34 @@ pub fn on_foreground(hwnd: HWND) {
         return;
     };
     let exe_lower = exe_path.to_lowercase();
+    let desktop_class = is_desktop_window_class(&class);
+    let lock_screen = is_lock_screen_exe(&exe_lower);
     let skip = should_skip_app(&exe_lower, &class, &title);
     let Ok(mut t) = tracker().lock() else {
         return;
     };
     flush_active(&mut t, false);
-    if skip || t.paused || exe_lower.is_empty() {
+    if t.paused || lock_screen {
+        t.active = None;
+        return;
+    }
+    if desktop_class {
+        let (date, hour) = today_and_hour();
+        t.active = Some(ActiveSession {
+            app_key: "desktop".to_string(),
+            display_name: "桌面".to_string(),
+            exe_path: exe_lower,
+            started_at: Instant::now(),
+            started_date: date,
+            started_hour: hour,
+            is_desktop: true,
+            idle_latched: false,
+        });
+        return;
+    }
+    if skip || exe_lower.is_empty() {
+        // Background / installer / utility noise windows are ignored entirely
+        // rather than polluting either the leaderboard or total usage time.
         t.active = None;
         return;
     }
@@ -558,6 +694,8 @@ pub fn on_foreground(hwnd: HWND) {
         started_at: Instant::now(),
         started_date: date,
         started_hour: hour,
+        is_desktop: false,
+        idle_latched: false,
     });
 }
 
@@ -715,5 +853,96 @@ mod tests {
         assert_eq!(format_duration(7200), "2小时");
         assert_eq!(format_duration(3600 + 25 * 60), "1小时 25分");
         assert_eq!(format_short(3600 + 18 * 60), "1h 18m");
+        assert_eq!(format_short(3600), "1h");
+    }
+
+    fn test_session(base: Instant, is_desktop: bool) -> ActiveSession {
+        ActiveSession {
+            app_key: if is_desktop { "desktop" } else { "app.exe" }.to_string(),
+            display_name: if is_desktop { "桌面" } else { "App" }.to_string(),
+            exe_path: String::new(),
+            started_at: base,
+            started_date: "2027-01-02".to_string(),
+            started_hour: 9,
+            is_desktop,
+            idle_latched: false,
+        }
+    }
+
+    #[test]
+    fn desktop_session_counts_total_and_hours_not_leaderboard() {
+        let mut day = DayBucket::default();
+        day.add_desktop_only(9, 420);
+        day.add(10, "app.exe", "App", "app.exe", 300);
+        assert_eq!(day.desktop_secs, 420);
+        assert_eq!(day.total_secs, 720);
+        assert_eq!(day.hours[9], 420);
+        assert_eq!(day.hours[10], 300);
+        assert!(!day.apps.contains_key("desktop"));
+        assert_eq!(day.apps.len(), 1, "only the real app enters apps / Top Apps");
+
+        let base = Instant::now();
+        let mut active = test_session(base, true);
+        let mut store = Store::default();
+        let credited = harvest_session(&mut active, base + Duration::from_secs(50), 10, false);
+        let bucket = store.days.entry(active.started_date.clone()).or_default();
+        if active.is_desktop {
+            bucket.add_desktop_only(active.started_hour, credited);
+        }
+        assert_eq!(bucket.total_secs, 50);
+        assert_eq!(bucket.hours[9], 50);
+        assert!(bucket.apps.is_empty(), "desktop live session never enters apps");
+    }
+
+    #[test]
+    fn idle_beyond_five_minutes_truncates_and_stays_paused() {
+        let base = Instant::now();
+        let mut active = test_session(base, false);
+        let c1 = harvest_session(&mut active, base + Duration::from_secs(1000), 400, false);
+        assert_eq!(c1, 900);
+        assert_eq!(
+            harvest_session(&mut active, base + Duration::from_secs(1600), 1000, false),
+            0
+        );
+        assert_eq!(
+            harvest_session(&mut active, base + Duration::from_secs(2200), 1600, false),
+            0
+        );
+        assert_eq!(
+            harvest_session(&mut active, base + Duration::from_secs(3060), 60, false),
+            60
+        );
+        let mut fs_active = test_session(base, false);
+        assert_eq!(
+            harvest_session(&mut fs_active, base + Duration::from_secs(1200), 1200, true),
+            1200
+        );
+    }
+
+    #[test]
+    fn load_store_normalization_preserves_desktop_secs() {
+        let mut store = Store::default();
+        let mut bucket = DayBucket {
+            total_secs: 9999,
+            desktop_secs: 800,
+            ..Default::default()
+        };
+        bucket.ensure_hours();
+        bucket.add(9, r"c:\apps\qq\qq.exe", "QQ", r"c:\apps\qq\qq.exe", 120);
+        bucket.apps.insert(
+            "setup.exe".into(),
+            AppRecord { name: "Installer".into(), exe: "setup.exe".into(), seconds: 500 },
+        );
+        store.days.insert("2027-01-02".into(), bucket);
+
+        normalize_store(&mut store);
+        let out = &store.days["2027-01-02"];
+        assert_eq!(out.desktop_secs, 800, "desktop_secs survives normalization");
+        assert!(!out.apps.contains_key("setup.exe"), "installer noise pruned");
+        assert_eq!(out.total_secs, 800 + 120, "total = desktop_secs + remaining app secs");
+
+        let legacy: DayBucket = serde_json::from_str(r#"{"total_secs":123}"#).unwrap();
+        assert_eq!(legacy.desktop_secs, 0);
+        assert_eq!(legacy.total_secs, 123);
     }
 }

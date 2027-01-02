@@ -155,6 +155,51 @@ pub struct Config {
     #[serde(default)]
     pub update_source: UpdateSource,
     pub language: Language,
+    /// Local document full-text content search (`winova-content.exe`; 0 MB when off).
+    #[serde(default)]
+    pub content_search: ContentSearchConfig,
+    /// Official AI Agent MCP bridge settings (`winova-mcp.exe`).
+    #[serde(default)]
+    pub agent_bridge: AgentBridgeConfig,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentSearchConfig {
+    /// Master switch. Off by default: 0 processes, 0 MB RAM.
+    pub enabled: bool,
+    /// Extra directories to index beyond Desktop / Documents / Downloads.
+    /// Empty means default 3 user folders only.
+    pub extra_roots: Vec<String>,
+}
+
+impl Default for ContentSearchConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            extra_roots: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentBridgeConfig {
+    /// Require Dynamic Island approval before high-risk MCP UI/system actions.
+    pub approval_required: bool,
+    /// Protect user's current foreground focus when MCP inspects/captures windows.
+    pub focus_shield: bool,
+}
+
+impl Default for AgentBridgeConfig {
+    fn default() -> Self {
+        Self {
+            approval_required: true,
+            focus_shield: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -524,6 +569,8 @@ impl Default for Config {
             extensions_enabled: false,
             update_source: UpdateSource::Auto,
             language: Language::Auto,
+            content_search: ContentSearchConfig::default(),
+            agent_bridge: AgentBridgeConfig::default(),
         }
     }
 }
@@ -635,6 +682,27 @@ mod tests {
         assert!(!config.phone_sync.enabled);
         assert!(!config.ai_assistant.enabled);
         assert!(!config.show_minimized);
+        assert!(!config.content_search.enabled);
+        assert!(config.content_search.extra_roots.is_empty());
+        assert!(config.agent_bridge.approval_required);
+        assert!(config.agent_bridge.focus_shield);
+    }
+
+    #[test]
+    fn content_search_and_agent_bridge_serde_defaults_and_camel_case() {
+        let cfg: Config = serde_json::from_str(
+            r#"{"contentSearch":{"enabled":true,"extraRoots":["D:\\Docs"]},"agentBridge":{"approvalRequired":false}}"#,
+        )
+        .expect("parse partial v4 config");
+        assert!(cfg.content_search.enabled);
+        assert_eq!(cfg.content_search.extra_roots, vec!["D:\\Docs".to_owned()]);
+        assert!(!cfg.agent_bridge.approval_required);
+        assert!(cfg.agent_bridge.focus_shield);
+
+        let value = serde_json::to_value(Config::default()).expect("serialize");
+        assert_eq!(value["contentSearch"]["enabled"], false);
+        assert_eq!(value["agentBridge"]["approvalRequired"], true);
+        assert_eq!(value["agentBridge"]["focusShield"], true);
     }
 
     #[test]

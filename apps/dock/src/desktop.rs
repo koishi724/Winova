@@ -164,6 +164,8 @@ const BG_REFRESH: u32 = 47;
 const BG_CUSTOMIZE: u32 = 48;
 const BG_SHOW_ICONS: u32 = 49;
 const BG_WIDGETS: u32 = 50;
+const BG_ORGANIZE_DESKTOP: u32 = 52;
+const BG_UNDO_ORGANIZE: u32 = 53;
 const SEND_TO_BASE: u32 = 20;
 const SEND_TO_MAX: u32 = SEND_TO_BASE + 7;
 const EXTENSION_BASE: u32 = 200;
@@ -2279,6 +2281,16 @@ impl Desktop {
         }
 
         if left && !self.pointer.left {
+            // Clicking the desktop hands the foreground back to our Progman,
+            // just like Explorer's desktop does. Self-drawn tray menus
+            // (Electron / Qt / Tauri / Steam) ignore WM_CANCELMODE and only
+            // close on `WM_ACTIVATE(WA_INACTIVE)` — our desktop layers are
+            // `WS_EX_NOACTIVATE`, so without this the foreground never leaves
+            // their window. Only on a real desktop point (not an app window
+            // or menu) and never while inline rename (`self.edit`) owns focus.
+            if self.edit.is_none() && desktop_under(screen) {
+                focus_progman_from_desktop_click();
+            }
             // SAFETY: Monotonic milliseconds; no handles.
             let now = unsafe { GetTickCount64() };
             if self.double_click(x, y, now) {
@@ -3527,6 +3539,12 @@ impl Desktop {
                 icon: None,
             });
         }
+        if self.shown("bg.organize") {
+            place.push(MenuItem::action(BG_ORGANIZE_DESKTOP, "整理桌面…"));
+            if has_desktop_undo() {
+                place.push(MenuItem::action(BG_UNDO_ORGANIZE, "撤销上次整理桌面"));
+            }
+        }
         if self.shown("bg.show_icons") {
             place.push(MenuItem::action(
                 BG_SHOW_ICONS,
@@ -3902,6 +3920,8 @@ impl Desktop {
                 }
             }
             BG_REFRESH => self.request_reload(),
+            BG_ORGANIZE_DESKTOP => self.organize_desktop_dialog(),
+            BG_UNDO_ORGANIZE => self.undo_desktop_organize_now(),
             SEND_TO_BASE..=SEND_TO_MAX => {
                 let index = (id - SEND_TO_BASE) as usize;
                 let targets = file_actions::send_to_targets();
@@ -3921,6 +3941,109 @@ impl Desktop {
     }
 
     /// Switches how icons are placed, and lays them out again.
+    /// Local, rule-based desktop tidy-up: groups scattered files into
+    /// `桌面归档-YYYY-MM/<分类>/` after one native confirmation prompt.
+    /// Shortcuts, URLs and folders never move. No cloud AI, zero popups on its own.
+    fn organize_desktop_dialog(&mut self) {
+        let Ok((desktop, _)) = shell::desktop_dirs() else {
+            return;
+        };
+        let items = plan_desktop_moves_in(&desktop);
+        if items.is_empty() {
+            crate::island::push_toast(
+                winova_island_ipc::ToastKind::Info,
+                "整理桌面",
+                "桌面已经很整洁，无需整理",
+                3000,
+            );
+            return;
+        }
+        let archive_dir = desktop_archive_dir(&desktop);
+        let folder_name = archive_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "桌面归档".to_owned());
+        let mut parts = Vec::new();
+        for cat in DESK_CATEGORIES {
+            let count = items.iter().filter(|(_, c)| *c == cat).count();
+            if count > 0 {
+                parts.push(format!("{}{}", cat.label(), count));
+            }
+        }
+        let body = format!(
+            "将整理 {} 个散落文件到「{}」：{}（快捷方式与文件夹保持不动）。\n\n点击「确定」开始整理，之后可随时在桌面右键撤销。",
+            items.len(),
+            folder_name,
+            parts.join("、")
+        );
+        let body_h = windows::core::HSTRING::from(body.as_str());
+        let title_h = windows::core::HSTRING::from("整理桌面");
+        // Native modal confirmation with clear OK/Cancel buttons. (ask_dialog is
+        // the file-conflict prompt whose 4 button labels are hardcoded.)
+        let answer = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
+                Some(self.hwnd),
+                &body_h,
+                &title_h,
+                windows::Win32::UI::WindowsAndMessaging::MB_OKCANCEL
+                    | windows::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION,
+            )
+        };
+        if answer != windows::Win32::UI::WindowsAndMessaging::IDOK {
+            return;
+        }
+
+        let (moves, failed) = execute_desktop_organize(&archive_dir, &items);
+        let moved_count = moves.len();
+        if let Ok(mut slot) = desktop_undo_slot().lock() {
+            *slot = if moves.is_empty() {
+                None
+            } else {
+                Some(DesktopOrganizeUndo {
+                    archive_dir: archive_dir.clone(),
+                    moves,
+                })
+            };
+        }
+        let subtitle = if failed > 0 {
+            format!("已归档 {moved_count} 个文件到「{folder_name}」，{failed} 个移动失败")
+        } else {
+            format!("已归档 {moved_count} 个文件到「{folder_name}」")
+        };
+        crate::island::push_toast(
+            winova_island_ipc::ToastKind::Info,
+            "桌面整理完成",
+            subtitle,
+            4000,
+        );
+        self.request_reload();
+    }
+
+    /// Restores the last desktop tidy-up in reverse order and removes the
+    /// now-empty archive folders.
+    fn undo_desktop_organize_now(&mut self) {
+        let undo = desktop_undo_slot()
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        let Some(undo) = undo else {
+            return;
+        };
+        let (restored, failed) = undo_desktop_organize_paths(&undo.archive_dir, &undo.moves);
+        let subtitle = if failed > 0 {
+            format!("已移回 {restored} 个文件，{failed} 个因位置变动未能移回")
+        } else {
+            format!("{restored} 个文件已移回桌面原位")
+        };
+        crate::island::push_toast(
+            winova_island_ipc::ToastKind::Info,
+            "已撤销上次整理桌面",
+            subtitle,
+            3500,
+        );
+        self.request_reload();
+    }
+
     fn set_arrange(&mut self, arrange: shell::Arrange) {
         if self.state.arrange == arrange {
             return;
@@ -4992,6 +5115,72 @@ fn wallpaper_host() -> Option<HWND> {
             return Some(found);
         }
         previous = Some(found);
+    }
+}
+
+/// Dismisses an external popup/tray menu holding the foreground after a left
+/// click on the desktop.
+///
+/// * When our `Progman` is visible, hands it the foreground natively (with
+///   `AttachThreadInput`, no `BringWindowToTop`/`SwitchToThisWindow`, so the
+///   desktop Z chain stays put).
+/// * When our `Progman` is the hidden wallpaper host from `desktop_host`, a
+///   hidden top-level window cannot take `SetForegroundWindow`. Forcing the
+///   full-screen hit proxy instead is a documented regression (`press()`:
+///   lifts a screen-sized layer over apps and scrambles `GetAsyncKeyState`).
+///   So we post `WM_ACTIVATE(WA_INACTIVE)` + `WM_CANCELMODE` straight to the
+///   external foreground window — Windows itself delivers `WM_ACTIVATE`
+///   through the thread's message queue, which is exactly what Electron /
+///   Qt / Tauri / Win32 self-drawn menus dismiss on. `tracker.rs`'s outside
+///   click watch remains the second layer for non-foreground popups.
+fn focus_progman_from_desktop_click() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsWindowVisible, PostMessageW, SetForegroundWindow, WA_INACTIVE, WM_ACTIVATE,
+        WM_ACTIVATEAPP, WM_CANCELMODE, WM_KILLFOCUS,
+    };
+    // SAFETY: Read-only foreground query; messages target the external menu.
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || crate::app::is_ours(fg) {
+            return;
+        }
+        let fg_class = class_of(fg);
+        if matches!(fg_class.as_str(), "Progman" | "WorkerW") {
+            return;
+        }
+        let progman = wallpaper_host();
+        if let Some(pm) = progman
+            && IsWindowVisible(pm).as_bool()
+        {
+            let thread = GetWindowThreadProcessId(fg, None);
+            let current = GetCurrentThreadId();
+            let attached = thread != 0
+                && thread != current
+                && AttachThreadInput(current, thread, true).as_bool();
+            let _ = SetForegroundWindow(pm);
+            let _ = SetFocus(Some(pm));
+            if attached {
+                let _ = AttachThreadInput(current, thread, false);
+            }
+            if GetForegroundWindow() == pm {
+                drag_log!("[state] desktop click: native foreground -> Progman from {fg_class}");
+                return;
+            }
+        }
+        // Delivery through the message queue matches a real activation switch
+        // for menus that close on WM_ACTIVATE / WM_ACTIVATEAPP / WM_KILLFOCUS
+        // (Electron, Chromium, Qt, Tauri/WebView2, Win32 self-drawn menus).
+        let active_lparam = progman.map_or(0isize, |pm| pm.0 as isize);
+        let _ = PostMessageW(
+            Some(fg),
+            WM_ACTIVATE,
+            WPARAM(WA_INACTIVE as usize),
+            LPARAM(active_lparam),
+        );
+        let _ = PostMessageW(Some(fg), WM_ACTIVATEAPP, WPARAM(0), LPARAM(0));
+        let _ = PostMessageW(Some(fg), WM_KILLFOCUS, WPARAM(0), LPARAM(0));
+        let _ = PostMessageW(Some(fg), WM_CANCELMODE, WPARAM(0), LPARAM(0));
+        drag_log!("[state] desktop click: posted WA_INACTIVE+ACTIVATEAPP+KILLFOCUS to {fg_class}");
     }
 }
 
@@ -6598,6 +6787,238 @@ fn stop_watchers() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Local rule-based desktop tidy-up (6B)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeskCategory {
+    Documents,
+    Images,
+    Installers,
+    Archives,
+    Media,
+}
+
+const DESK_CATEGORIES: [DeskCategory; 5] = [
+    DeskCategory::Documents,
+    DeskCategory::Images,
+    DeskCategory::Installers,
+    DeskCategory::Archives,
+    DeskCategory::Media,
+];
+
+impl DeskCategory {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Documents => "文档",
+            Self::Images => "图片",
+            Self::Installers => "安装包",
+            Self::Archives => "压缩包",
+            Self::Media => "音视频",
+        }
+    }
+
+    fn exts(self) -> &'static [&'static str] {
+        match self {
+            Self::Documents => &[
+                "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv",
+            ],
+            Self::Images => &["png", "jpg", "jpeg", "webp", "gif", "svg", "psd"],
+            Self::Installers => &["exe", "msi", "msix"],
+            Self::Archives => &["zip", "rar", "7z", "tar", "gz"],
+            Self::Media => &["mp4", "mkv", "mov", "mp3", "flac", "wav"],
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct DesktopOrganizeUndo {
+    archive_dir: PathBuf,
+    /// `(original_desktop_path, moved_archive_path)` pairs, in move order.
+    moves: Vec<(PathBuf, PathBuf)>,
+}
+
+static LAST_DESKTOP_ORGANIZE: OnceLock<Mutex<Option<DesktopOrganizeUndo>>> = OnceLock::new();
+
+fn desktop_undo_slot() -> &'static Mutex<Option<DesktopOrganizeUndo>> {
+    LAST_DESKTOP_ORGANIZE.get_or_init(|| Mutex::new(None))
+}
+
+fn has_desktop_undo() -> bool {
+    desktop_undo_slot()
+        .lock()
+        .ok()
+        .and_then(|s| s.as_ref().map(|u| !u.moves.is_empty()))
+        .unwrap_or(false)
+}
+
+fn classify_desktop_name(name: &str) -> Option<DeskCategory> {
+    if name.is_empty()
+        || name.starts_with('.')
+        || name.eq_ignore_ascii_case("desktop.ini")
+        || name.starts_with("桌面归档-")
+    {
+        return None;
+    }
+    let ext = Path::new(name).extension()?.to_string_lossy().to_ascii_lowercase();
+    if matches!(ext.as_str(), "lnk" | "url") {
+        return None;
+    }
+    DESK_CATEGORIES
+        .into_iter()
+        .find(|c| c.exts().contains(&ext.as_str()))
+}
+
+fn is_organizable_desktop_entry(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy()) else {
+        return false;
+    };
+    if classify_desktop_name(&name).is_none() {
+        return false;
+    }
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    // HIDDEN | SYSTEM | REPARSE_POINT — never move system or link plumbing.
+    const SKIP_ATTRS: u32 = 0x2 | 0x4 | 0x400;
+    meta.file_attributes() & SKIP_ATTRS == 0
+}
+
+/// Scans ONLY the root of `desktop` (never recurses into folders). Pure local
+/// file listing: fast, deterministic (sorted by file name), zero AI calls.
+fn plan_desktop_moves_in(desktop: &Path) -> Vec<(PathBuf, DeskCategory)> {
+    let mut out: Vec<(PathBuf, DeskCategory)> = std::fs::read_dir(desktop)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| is_organizable_desktop_entry(&entry.path()))
+        .filter_map(|entry| {
+            let path = entry.path();
+            let name = path.file_name()?.to_string_lossy();
+            let cat = classify_desktop_name(&name)?;
+            Some((path, cat))
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.0.file_name()
+            .cmp(&b.0.file_name())
+    });
+    out
+}
+
+fn desktop_archive_dir(desktop: &Path) -> PathBuf {
+    desktop.join(format!("桌面归档-{}", chrono::Local::now().format("%Y-%m")))
+}
+
+fn unique_archive_target(dir: &Path, file_name: &std::ffi::OsStr) -> PathBuf {
+    let first = dir.join(file_name);
+    if !first.exists() {
+        return first;
+    }
+    let stem = Path::new(file_name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = Path::new(file_name)
+        .extension()
+        .map(|s| format!(".{}", s.to_string_lossy()))
+        .unwrap_or_default();
+    for n in 1..10_000u32 {
+        let candidate = dir.join(format!("{stem} ({n}){ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    // Last-resort non-colliding name using nanosecond timestamp.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    dir.join(format!("{stem}_{stamp}{ext}"))
+}
+
+/// Moves each item into `<archive_dir>/<分类>/<文件名>` with collision-safe
+/// naming. Returns `Ok`-moves `(original, moved)` and a failure count.
+fn execute_desktop_organize(
+    archive_dir: &Path,
+    items: &[(PathBuf, DeskCategory)],
+) -> (Vec<(PathBuf, PathBuf)>, usize) {
+    let mut moves = Vec::new();
+    let mut failed = 0usize;
+    if items.is_empty() {
+        return (moves, 0);
+    }
+    if std::fs::create_dir_all(archive_dir).is_err() {
+        return (moves, items.len());
+    }
+    for (src, cat) in items {
+        if !src.exists() {
+            failed += 1;
+            continue;
+        }
+        let dest_dir = archive_dir.join(cat.label());
+        if std::fs::create_dir_all(&dest_dir).is_err() {
+            failed += 1;
+            continue;
+        }
+        let Some(fname) = src.file_name() else {
+            failed += 1;
+            continue;
+        };
+        let dest = unique_archive_target(&dest_dir, fname);
+        if std::fs::rename(src, &dest).is_ok() {
+            moves.push((src.clone(), dest));
+        } else {
+            failed += 1;
+        }
+    }
+    if moves.is_empty() {
+        let _ = std::fs::remove_dir(archive_dir);
+    }
+    (moves, failed)
+}
+
+/// Moves archived files back to their desktop originals in reverse order.
+/// Never overwrites a file the user placed on the desktop meanwhile, and only
+/// removes archive directories when they are completely empty.
+fn undo_desktop_organize_paths(
+    archive_dir: &Path,
+    moves: &[(PathBuf, PathBuf)],
+) -> (usize, usize) {
+    let mut restored = 0usize;
+    let mut failed = 0usize;
+    for (orig, current) in moves.iter().rev() {
+        if !current.exists() {
+            failed += 1;
+            continue;
+        }
+        let target = if orig.exists() {
+            let dir = orig.parent().unwrap_or_else(|| Path::new(""));
+            let fname = orig.file_name().unwrap_or_default();
+            unique_archive_target(dir, fname)
+        } else {
+            orig.clone()
+        };
+        if std::fs::rename(current, &target).is_ok() {
+            restored += 1;
+        } else {
+            failed += 1;
+        }
+    }
+    for cat in DESK_CATEGORIES {
+        let _ = std::fs::remove_dir(archive_dir.join(cat.label()));
+    }
+    // `remove_dir` is non-recursive: it succeeds only when the archive root
+    // is empty, so stray files in it are never destroyed.
+    let _ = std::fs::remove_dir(archive_dir);
+    (restored, failed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6735,5 +7156,133 @@ mod tests {
         // terminal takes its file branch.
         // SAFETY: Our own object and a well-formed FORMATETC.
         assert!(!unsafe { data.QueryGetData(&drag_format(FORMAT_TEXT)) }.is_ok());
+    }
+
+    struct TempDesk(PathBuf);
+    impl Drop for TempDesk {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_desk(tag: &str) -> TempDesk {
+        let dir = std::env::temp_dir().join(format!(
+            "winova-org-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDesk(dir)
+    }
+
+    #[test]
+    fn organize_rules_never_move_shortcuts_or_subfolders() {
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_HIDDEN, SetFileAttributesW,
+        };
+        let desk = temp_desk("rules");
+        for name in [
+            "a.pdf", "b.png", "c.exe", "d.zip", "e.mp4", "keep.lnk", "site.url", "desktop.ini",
+        ] {
+            std::fs::write(desk.0.join(name), b"x").unwrap();
+        }
+        std::fs::create_dir_all(desk.0.join("已有文件夹")).unwrap();
+        std::fs::write(desk.0.join("已有文件夹").join("nested.pdf"), b"y").unwrap();
+        std::fs::create_dir_all(desk.0.join("桌面归档-2026-12")).unwrap();
+        std::fs::write(desk.0.join("桌面归档-2026-12").join("old.pdf"), b"z").unwrap();
+        std::fs::write(desk.0.join("hidden.pdf"), b"h").unwrap();
+        unsafe {
+            let p = HSTRING::from(desk.0.join("hidden.pdf").as_os_str());
+            let _ = SetFileAttributesW(&p, FILE_ATTRIBUTE_HIDDEN);
+        }
+
+        let planned = plan_desktop_moves_in(&desk.0);
+        let mut names: Vec<String> = planned
+            .iter()
+            .filter_map(|(p, _)| p.file_name().map(|s| s.to_string_lossy().into_owned()))
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["a.pdf", "b.png", "c.exe", "d.zip", "e.mp4"],
+            ".lnk/.url/desktop.ini/hidden/folders/archive dirs must never move"
+        );
+    }
+
+    #[test]
+    fn organize_category_table_matches_all_spec_extensions() {
+        let cases: &[(&[&str], &str)] = &[
+            (&["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "csv"], "文档"),
+            (&["png", "jpg", "jpeg", "webp", "gif", "svg", "psd"], "图片"),
+            (&["exe", "msi", "msix"], "安装包"),
+            (&["zip", "rar", "7z", "tar", "gz"], "压缩包"),
+            (&["mp4", "mkv", "mov", "mp3", "flac", "wav"], "音视频"),
+        ];
+        for (exts, expected) in cases {
+            for ext in *exts {
+                let name = format!("sample.{}", ext.to_ascii_uppercase());
+                let cat = classify_desktop_name(&name).expect(&name);
+                assert_eq!(cat.label(), *expected, "ext {ext}");
+            }
+        }
+    }
+
+    #[test]
+    fn execute_and_undo_desktop_organize_restores_every_file_in_place() {
+        let desk = temp_desk("exec");
+        let files = [
+            ("报告.pdf", "pdf-bytes"),
+            ("照片.png", "png-bytes"),
+            ("安装.msi", "msi-bytes"),
+            ("资料.zip", "zip-bytes"),
+            ("音乐.flac", "flac-bytes"),
+        ];
+        for (name, content) in files {
+            std::fs::write(desk.0.join(name), content).unwrap();
+        }
+        std::fs::write(desk.0.join("快捷方式.lnk"), b"lnk").unwrap();
+        std::fs::create_dir_all(desk.0.join("子目录")).unwrap();
+        std::fs::write(desk.0.join("子目录").join("sub.pdf"), b"sub").unwrap();
+
+        let archive = desk.0.join("桌面归档-2027-01");
+        // Pre-existing file with the exact same name inside archive forces
+        // collision-safe naming instead of overwriting the older file.
+        std::fs::create_dir_all(archive.join("文档")).unwrap();
+        std::fs::write(archive.join("文档").join("报告.pdf"), b"OLD-ARCHIVED").unwrap();
+
+        let planned = plan_desktop_moves_in(&desk.0);
+        assert_eq!(planned.len(), 5);
+        let (moves, failed) = execute_desktop_organize(&archive, &planned);
+        assert_eq!(failed, 0);
+        assert_eq!(moves.len(), 5);
+
+        for (name, _) in files {
+            assert!(!desk.0.join(name).exists(), "{name} moved off desktop root");
+        }
+        assert!(desk.0.join("快捷方式.lnk").exists(), "shortcut stays on desktop");
+        assert!(desk.0.join("子目录").join("sub.pdf").exists(), "subfolder untouched");
+        assert_eq!(
+            std::fs::read(archive.join("文档").join("报告.pdf")).unwrap(),
+            b"OLD-ARCHIVED"
+        );
+        assert!(archive.join("文档").join("报告 (1).pdf").exists(), "collision avoided");
+
+        let (restored, undo_failed) = undo_desktop_organize_paths(&archive, &moves);
+        assert_eq!((restored, undo_failed), (5, 0));
+        for (name, content) in files {
+            assert_eq!(
+                std::fs::read_to_string(desk.0.join(name)).unwrap(),
+                content,
+                "{name} restored with exact content"
+            );
+        }
+        assert_eq!(
+            std::fs::read(archive.join("文档").join("报告.pdf")).unwrap(),
+            b"OLD-ARCHIVED",
+            "pre-existing non-empty archive dir is kept, never wiped"
+        );
     }
 }

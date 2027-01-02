@@ -43,6 +43,8 @@ BINARIES = [
     ("winova-ai", "winova-ai.exe"),
     ("winova-drop", "winova-drop.exe"),
     ("winova-bt", "winova-bt.exe"),
+    ("winova-content", "winova-content.exe"),
+    ("winova-mcp", "winova-mcp.exe"),
 ]
 
 TEST_CRATES = [
@@ -56,6 +58,10 @@ TEST_CRATES = [
     "muelle-index",
     "muelle-files-view",
     "muelle-canvas",
+    "winova-content",
+    "winova-mcp",
+    "winova-drop",
+    "winova-ext",
 ]
 
 

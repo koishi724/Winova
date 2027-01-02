@@ -65,6 +65,8 @@ pub enum Hover {
     ViewGrid,
     ViewColumn,
     Header(usize),
+    /// One of the 4 filter capsules in the "暂存与大文件" view (0..4).
+    InboxFilter(usize),
     Row(usize),
     Cell(usize),
     /// A row of one of the parent columns: (column, row).
@@ -1676,9 +1678,49 @@ fn paint_header(canvas: &D2d, scene: &Scene) -> Result<()> {
 
     // The hairline that closes the header and starts the list.
     canvas.fill_rect(
-        Rect::new(CONTENT_X, BODY + 27.0, scene.layout.content_w(), 1.0),
+        Rect::new(
+            CONTENT_X,
+            layout.header_hairline_y(),
+            scene.layout.content_w(),
+            1.0,
+        ),
         &Paint::solid(palette.separator),
     )?;
+    Ok(())
+}
+
+/// Quiet filter capsules at the top of the "暂存与大文件" view.
+fn paint_inbox_capsules(canvas: &D2d, scene: &Scene) -> Result<()> {
+    if !scene.layout.inbox {
+        return Ok(());
+    }
+    let palette = scene.theme.palette;
+    let layout = scene.layout;
+    for (index, label) in crate::model::InboxFilter::LABELS.iter().enumerate() {
+        let rect = layout.inbox_pill(index);
+        let selected = layout.inbox_filter.min(3) == index;
+        let hovered = scene.hover == Hover::InboxFilter(index);
+        let (fill, ink) = if selected {
+            (palette.accent, palette.accent_text)
+        } else if hovered {
+            (palette.hover, palette.text_primary)
+        } else {
+            (palette.surface_raised, palette.text_secondary)
+        };
+        canvas.fill_rounded(rect, Radius::circular(12.0), &Paint::solid(fill))?;
+        if !selected {
+            canvas.stroke_rounded(rect, Radius::circular(12.0), &Paint::solid(palette.border), 1.0)?;
+        }
+        text(
+            canvas,
+            label,
+            rect,
+            12.0,
+            Weight::Medium,
+            ink,
+            Align::Center,
+        )?;
+    }
     Ok(())
 }
 
@@ -2520,6 +2562,7 @@ fn paint_content_over(canvas: &D2d, scene: &Scene, card: bool, under_bar: bool) 
         layout.content_w(),
         (bottom - BODY).max(0.0),
     ));
+    paint_inbox_capsules(canvas, scene)?;
     paint_header(canvas, scene)?;
     match layout.view {
         View::List => paint_rows(canvas, scene)?,
@@ -2853,6 +2896,8 @@ mod tab_preview_tests {
                 view: View::List,
                 tabs: tabs.len(),
                 columns: 1,
+                inbox: false,
+                inbox_filter: 0,
             };
             let crumb_spans = RefCell::new(Vec::new());
             let scene = Scene {
@@ -3009,6 +3054,8 @@ mod tab_preview_tests {
                 view: View::List,
                 tabs: tabs.len(),
                 columns: 1,
+                inbox: false,
+                inbox_filter: 0,
             };
             let crumb_spans = RefCell::new(Vec::new());
             let scene = Scene {

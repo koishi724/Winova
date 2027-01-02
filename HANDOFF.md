@@ -1,14 +1,105 @@
-# 📋 完整交接（2026-12-13 03:30，换号交接版，面向零上下文接手者）
+# 📋 Winova 完整交接文档（2027-01-01 00:53，面向零上下文接手模型）
 
-> **2026-12-23 04:55 更新：最新权威自包含交接文档在根目录 `HANDOFF-GEMINI.md`（2026-12-23 总览版，已汇总 12-13 至 12-22 全部改动：实时原生 HostBackdrop 毛玻璃、托盘与 Qt5 微信修复、Stage A/B/C、Dock 缩略图/剪贴板恢复/蓝牙电量/安装程序过滤/下半屏防阻塞、已卸载软件残留根治、启动台 `pad_proc` 中文 IME 架构重构、自适应圆角图标底板、最新 PID/产物时间戳与 98 项未提交档案）。范围决策以 `AGENTS.md` 为准，操作红线以 `CLAUDE.md` 为准。本文 §0.0 及以后仅保留作 2026-12-13 及更早历史档案。**
-> **给下一个模型：先读 §0.0。它自包含，不需要任何历史对话。**
-> 本轮于 2026-12-13 03:30 结束，**用户又要换 WorkBuddy 账号**；这份文件是唯一权威交接。
-> **§0.0 是最新现场（12-13 凌晨，含完全接管落地）**；§0–§12 是 12-04 的快照，§13 起是历史档案（逐轮状态、走过的死路、实测数据），**只作考古**。
-> `HANDOFF-CONTEXT.md` 更早，部分结论已过期。
-> 三者冲突时：**当前状态以 §0.0 为准，范围以 `AGENTS.md` 为准，红线以 `CLAUDE.md` + §1.1 为准。**
->
-> **这是唯一的项目交接文档。不要再写 `HANDOFF-日期.md` / `HANDOFF-专题.md`**（2026-11-22 拆过三个，已合并删除；12-03 险些重犯）。
-> **`.workbuddy/` 被 `.gitignore` 忽略，换号/换机不一定带得走。所有必须延续的知识都在本文，别只写进 memory。**
+> **给下一个模型：直接读下方「§0 最新现场（2027-01-01）」，自包含，无需任何历史对话。**
+> - 范围与取舍契约以根目录 `AGENTS.md` 为准；
+> - 构建与操作红线以根目录 `CLAUDE.md` 为准；
+> - 实时现场、未提交改动、当前最高优先级 Bug 以本文 **§0** 为准；下文 `§0.0`（2026-12-13）及更早内容仅保留作历史考古。
+
+---
+
+## 0. 最新现场（2027-01-01 00:53，**接手必读**）
+
+### 0.1 当前最高优先级未解 Bug（P0 — 接手第一步）
+
+#### 【P0】最小化窗口动画消失了（用户 2027-01-01 00:53 刚反馈）
+- **背景**：上一轮刚修复了「最小化 Antigravity（桌面最后一个非最小化窗口）后，Wallpaper Engine 动态壁纸暂停」的问题（见 §0.2）。**动态壁纸暂停问题已修好**，但用户实测反馈：**现在窗口最小化的动画（Genie 神奇效果 / 最小化过渡动画）没有了**。
+- **未做排查，接手后请立刻定位**：
+  1. 先核对运行中的 `%APPDATA%\Winova\config.json`（确认 `genie`、`effects` 档位）与系统动画设置 `system::motion_enabled()`（`SPI_GETCLIENTAREAANIMATION`）；
+  2. 检查 `apps/dock/src/app.rs` 的最小化动画链路：`on_minimize_start` → `start_flight` / `calm_windows` / `set_window_transitions(hwnd, false)`（注意：`calm_windows` 会把窗口的 `DWMWA_TRANSITIONS_FORCEDISABLED` 设为 `true` 来接管最小化动画；如果 `start_flight` 因某种条件早退、或者 `WinovaFlight` 窗口/WGC 抓图失败，窗口就会变成"零动画瞬隐"！）；
+  3. 检查 `apps/dock/src/flight.rs`、`apps/dock/src/app.rs` 里 `EVENT_SYSTEM_MINIMIZESTART` 钩子和 `%LOCALAPPDATA%\Winova\trace.log`（或 `WINOVA_SYNC_DUMP=1`）；
+  4. 核对刚改动的 `apps/dock/src/launchpad.rs` 是否产生任何间接影响，或是否原本在近期改动中引入了回退（例如 `display_sized`、`genie_exempt`、`self.fullscreen`、`after_activate` 等条件误拦截了普通窗口的最小化动画）。
+- **收尾要求**：修好并实机验证最小化动画恢复且动态壁纸依然不暂停后，将 `apps/dock/src/launchpad.rs` 与最小化动画修复一起 commit、推到 GitHub `main`，并重跑 `python packaging/build-release.py` 同步更新 GitHub Release 安装包。
+
+---
+
+### 0.2 唯一未提交的本地改动（已编译并热替换生效，尚未 commit/push）
+
+- `M apps/dock/src/launchpad.rs`
+  - **问题**：关闭后的 `WinovaLaunchpad` 为保持 DComp 表面热启动，停泊在屏外 `(-32000, -32000)`，但之前仍为 `1920×1080` + `WS_EX_TOPMOST` 且**没有 `WS_EX_NOACTIVATE`**。最小化桌面最后一个普通窗口（如 Antigravity）时，Windows 按 Z-order 自动把前台焦点交给停泊态 `WinovaLaunchpad`，导致 Wallpaper Engine 误判为“全屏应用获得焦点”而暂停动态壁纸。
+  - **已做修复**：新增 `set_activatable(hwnd, bool)`；创建和 `close()` 停泊时强制加上 `WS_EX_NOACTIVATE` 并降为 `HWND_NOTOPMOST`；`open()` 打开启动台时移除 `WS_EX_NOACTIVATE` 并置顶聚焦。
+  - **验证结果**：已编译进当前运行中的 `target/release/winova.exe`（PID `19636`），实机确认停泊态 `WinovaLaunchpad` 为 `top=False, noact=True`，用户已确认「最小化后动态壁纸不动」的 Bug 已修好。
+
+---
+
+### 0.3 Git、GitHub 仓库与 Release 状态
+
+- **工作目录**：`G:\CodeProject\AdvancedUI`（Windows 11，`pwsh`）
+- **远程仓库**：`origin = https://github.com/koishi724/Winova.git`
+- **当前分支**：`main`（本地完整开发历史备份在本地分支 `local-dev-history`，**不要推到远程**）
+- **Git 作者配置**：已改为 `koishi724 <lastelsie@163.com>`（`Cargo.toml` 的 `authors` 同改，不再使用 `Muelle` 作为 Git 贡献者作者；MIT 协议文本保留在 `LICENSE-MUELLE` 与 `docs/THIRD-PARTY.md`）
+- **远程最新提交**：
+  - `07db463`（`origin/main` & tag `v0.1.9`）：`fix: live Dynamic Island media progress, Fileman maximize sync, and Dock fullscreen handoff`
+  - `54176ce`：`Winova 0.1.9: native Rust Windows 11 shell replacement`
+- **GitHub Release `v0.1.9`**（id `503622361`，https://github.com/koishi724/Winova/releases/tag/v0.1.9）：
+  - 已上传基于 `07db463` 打包的 `Winova-0.1.9-x64-setup.exe`（18.17 MB，SHA-256 `0e136be9ddeda7e9c3b43c877cb8af2e78d8ea6788e1becdc6f1051f3069a35e`）、`SHA256SUMS.txt`、`latest.json`。
+- **网络与推送（极其重要，别踩坑）**：
+  - 本机 Clash Verge TUN 会中断直连 GitHub TLS，**严禁修改 Clash 配置或规则**（用户明确要求不能动 Clash）。
+  - 本机 Watt Toolkit（`Steam++.Accelerator`）以 `System` 模式运行在 **`http://127.0.0.1:26561`**（使用本机受信根证书，无 OCSP/CRL）。
+  - 推送 GitHub 固定命令：
+    ```powershell
+    $env:GCM_INTERACTIVE='never'; $env:GIT_TERMINAL_PROMPT='0'
+    git -c http.sslBackend=schannel -c http.schannelCheckRevoke=false -c http.proxy=http://127.0.0.1:26561 -c http.version=HTTP/1.1 push origin main
+    ```
+  - 上传 Release 附件固定用 `curl.exe --proxy http://127.0.0.1:26561 --ssl-no-revoke --http1.1 -H "Expect:"`（Token 可从 Windows Credential Manager 通过 `"protocol=https`nhost=github.com`n`n" | git credential fill` 获取）。
+
+---
+
+### 0.4 本机实时运行进程 & 操作红线
+
+- **当前运行状态（2027-01-01 00:53）**：
+  - `winova.exe`：主 PID `19636` + 守护 `3052` / `24236`（已完全接管，**`explorer.exe` 不驻留**）
+  - `winova-bt.exe`：PID `23648`
+  - `winova-drop.exe`：PID `24784`
+  - `winova-index.exe`：PID `16000`
+- **绝对红线（违反会立刻炸现场）**：
+  1. **严禁停止、重启或重编正在运行的 `winova-index.exe`**（仅编译 `-p winova` / `-p winova-fileman` 等需要的 crate；`packaging/build-release.py` 不加 `--build` 时直接复用现成 `target/release/winova-index.exe`）。
+  2. **严禁拉回 `explorer.exe`** 作为后端。
+  3. **热替换纪律**：Windows 锁定运行中的 exe，编新包前先将 `target/release/winova.exe`（或 `winova-fileman.exe`）重命名为 `.prev-<timestamp>`（**不要删旧 `.prev*` 文件**）；停旧进程后必须通过 `Invoke-CimMethod -ClassName Win32_Process -MethodName Create` 脱离启动新进程，并在**单独命令**里确认存活。
+  4. **严禁模拟键鼠输入**（禁止 `SetCursorPos` / `SendInput` / `mouse_event` / `keybd_event`）。
+  5. **严禁引入常驻 WebView / Electron / .NET 运行时**（主壳体纯 Rust + D2D + DComp；扩展必须跑在独立进程）。
+  6. **严禁跑 `cargo fmt --all`**；对用户称呼为 **Nourisher**，简体中文回复，简洁诚实。
+
+---
+
+### 0.5 近期已完成功能与修复总览（2026-12-23 ~ 2026-12-31，勿重复返工）
+
+1. **灵动岛（`apps/dock/src/island.rs`、`media.rs`）**：
+   - 纯不透明黑底，AI 工具使用自带白色矢量图标（无字母占位）；
+   - 接入 SMTC `GetTimelineProperties()` + `TimelinePropertiesChanged`，音乐展开卡进度条实时推进，媒体按钮去掉圆形底仅保留图标；
+   - 音量 HUD 废弃媒体条已清理，音乐控制统一归灵动岛。
+2. **寻访（`apps/fileman/`）**：
+   - 连体标签栏、路径栏直接输命令开终端、`.lnk` 默认隐藏后缀且展示软件真实图标、重命名自动选后缀前字段 + 完整 `Ctrl+Z`/右键撤销栈、剪切文件降透明度；
+   - 绿色最大化按钮重入丢 `WM_SIZE` / `WM_GETMINMAXINFO` 已彻底修复（改为 `PostMessageW(WM_SYSCOMMAND)` + 前置无状态 `WM_NCCALCSIZE`/`WM_GETMINMAXINFO` + 主循环 `sync_size()` 兜底）。
+3. **Dock 与全屏游戏兼容（`apps/dock/src/app.rs`、`hud.rs`、`crates/muelle-shell/src/launcher.rs`）**：
+   - Dock 激活全屏游戏（如 CS2）前先隐藏灵动岛/退让顶栏与 Dock（加 650ms 交接宽限），改走与系统原生 Alt+Tab 一致的 `AllowSetForegroundWindow` + `SwitchToThisWindow(hwnd, true)`，全屏期间不再由 `after_activate`/`WM_DISPLAYCHANGE` 触发 `refresh()` 或 `SPI_SETWORKAREA`。
+4. **独立进程扩展系统（`crates/winova-ext` + `apps/dock/src/ext_runtime.rs` + `examples/hello-widget/`）**：
+   - 按 `docs/extensions.md` 实现 ABI v1：7 种 surface、14 种权限、Job Object 隔离、命名管道 JSON-RPC、共享内存 BGRA8 帧、Ed25519 签名校验（`--ext-install/remove/list/scan/log/dev/enable/disable/keygen/sign/verify`）。
+5. **天气、桌面与原生外设扩展**：
+   - `widgets/weather.rs` 接入 Open-Meteo 零配置实时天气 + 12 套静态噪波云场景；
+   - `apps/bt`（`winova-bt.exe`）原生 WinRT 蓝牙 HFP/MAP/PBAP/ANCS 独立扩展进程；`apps/drop`（`winova-drop.exe`）局域网秒传与二维码直弹；`apps/ai`（`winova-ai.exe`）AI 办公助手；
+   - `guard.rs` 修复主动右键退出被误拉起；`file_assoc.rs` 修复 `winova_shellhost.dll` 自愈；
+   - `apps/installer` 独立可视化单文件安装/卸载程序（可选关闭系统 `WSearch` 索引并备份/还原）；设置页内置双源 GitHub 更新器（国内自动镜像源 + 手动切换）。
+
+### 0.6 已知暂缓/未开工项（用户明确要求先放着）
+- 自研护眼/夜间模式及电脑↔手机护眼联动（仅记入 `AGENTS.md` §2.4，暂不开工）；
+- 三档接管里的“完全注入档”（暂放着）；
+- AI 额度监控补齐更多工具（记在待办中）。
+
+---
+
+# 📋 历史交接档案（2026-12-13 03:30 及更早，仅作考古）
+
+> **以下内容为 2026-12-13 及更早历史记录，与 §0 冲突处一律以 §0 为准。**
 
 ---
 

@@ -199,21 +199,91 @@ fn build_entries(snapshot: &Snapshot) -> Vec<Entry> {
     entries
 }
 
-fn ring_colors(percent: Option<u8>, dark: bool) -> (Color, Color) {
-    match percent {
-        Some(p) if p <= 20 => (
+fn ring_colors(percent: u8, dark: bool) -> (Color, Color) {
+    if percent <= 20 {
+        (
             if dark { rgb(0xFF, 0x45, 0x3A) } else { rgb(0xD9, 0x2B, 0x20) },
             if dark { rgba(0xFF, 0x45, 0x3A, 64) } else { rgba(0xD9, 0x2B, 0x20, 44) },
-        ),
-        Some(_) => (
+        )
+    } else {
+        (
             if dark { rgb(0x30, 0xD1, 0x58) } else { rgb(0x28, 0xB4, 0x4B) },
             if dark { rgba(0x30, 0xD1, 0x58, 64) } else { rgba(0x28, 0xB4, 0x4B, 44) },
-        ),
-        None => (
-            if dark { rgb(0x0A, 0x84, 0xFF) } else { rgb(0x00, 0x7A, 0xFF) },
-            if dark { rgba(0x0A, 0x84, 0xFF, 58) } else { rgba(0x00, 0x7A, 0xFF, 40) },
-        ),
+        )
     }
+}
+
+fn medallion_colors(look: &Look) -> (Color, Color, Color) {
+    if look.is_glass() {
+        (
+            rgba(255, 255, 255, 40),
+            rgba(255, 255, 255, 82),
+            rgba(40, 54, 72, 220),
+        )
+    } else if look.dark {
+        (
+            rgba(255, 255, 255, 18),
+            rgba(255, 255, 255, 32),
+            rgb(0x1A, 0x1B, 0x1F),
+        )
+    } else {
+        (
+            rgba(20, 23, 28, 13),
+            rgba(20, 23, 28, 24),
+            rgb(0xFF, 0xFF, 0xFF),
+        )
+    }
+}
+
+fn paint_connected_medallion(
+    canvas: &D2d,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    entry: &Entry,
+    look: &Look,
+    show_check: bool,
+) -> Result<()> {
+    let (fill, border, badge_ring) = medallion_colors(look);
+    let circle = Rect::new(cx - r, cy - r, r * 2.0, r * 2.0);
+    canvas.fill_rounded(circle, muelle_canvas::Radius::circular(r), &Paint::solid(fill))?;
+    canvas.stroke_rounded(
+        circle,
+        muelle_canvas::Radius::circular(r),
+        &Paint::solid(border),
+        (r * 0.04).max(1.2),
+    )?;
+    paint_kind_glyph(canvas, cx, cy, r * 0.50, entry, look)?;
+
+    // Subtle emerald connected status badge in the bottom-right corner.
+    let bx = cx + r * 0.68;
+    let by = cy + r * 0.68;
+    let br = (r * 0.27).max(4.0);
+    let cut = br + (r * 0.065).max(1.5);
+    canvas.fill_rounded(
+        Rect::new(bx - cut, by - cut, cut * 2.0, cut * 2.0),
+        muelle_canvas::Radius::circular(cut),
+        &Paint::solid(badge_ring),
+    )?;
+    let emerald = if look.dark || look.is_glass() {
+        rgb(0x30, 0xD1, 0x58)
+    } else {
+        rgb(0x28, 0xB4, 0x4B)
+    };
+    canvas.fill_rounded(
+        Rect::new(bx - br, by - br, br * 2.0, br * 2.0),
+        muelle_canvas::Radius::circular(br),
+        &Paint::solid(emerald),
+    )?;
+    if show_check && br >= 6.0 {
+        let mut check = canvas.path()?;
+        check.move_to(bx - br * 0.42, by + br * 0.02);
+        check.line_to(bx - br * 0.10, by + br * 0.34);
+        check.line_to(bx + br * 0.44, by - br * 0.30);
+        let built = check.build()?;
+        canvas.stroke_path(&built, &Paint::solid(rgb(255, 255, 255)), (br * 0.22).max(1.4))?;
+    }
+    Ok(())
 }
 
 fn paint_entries(
@@ -231,13 +301,13 @@ fn paint_entries(
         return paint_single(canvas, ox, oy, look, &entries[0]);
     }
 
-    // 2×2 quadrant layout matching 1×1 multi-device cards.
-    let pad_x = s * 0.085;
-    let pad_y = s * 0.085;
+    // Pure 2×2 quadrant layout (no header bar or corner icons).
+    let pad_x = s * 0.075;
+    let pad_y = s * 0.075;
     let cell_w = (s - pad_x * 2.0) / 2.0;
     let cell_h = (s - pad_y * 2.0) / 2.0;
-    let ring_r = (cell_w.min(cell_h) * 0.30).max(4.0);
-    let ring_w = (s * 0.036).max(2.0);
+    let ring_r = (cell_w.min(cell_h) * 0.275).max(4.0);
+    let ring_w = (s * 0.032).max(2.0);
 
     for (index, entry) in entries.iter().take(4).enumerate() {
         let col = (index % 2) as f32;
@@ -245,38 +315,47 @@ fn paint_entries(
         let qx = ox + pad_x + col * cell_w;
         let qy = oy + pad_y + row * cell_h;
         let cx = qx + cell_w / 2.0;
-        let cy = qy + ring_r + s * 0.025;
+        let cy = qy + ring_r + s * 0.022;
 
-        let (arc, track) = ring_colors(entry.percent, look.dark);
-        let pct_value = entry.percent.map_or(100.0, f32::from);
-        card::gauge(canvas, cx, cy, ring_r, ring_w, pct_value, track, arc)?;
-        paint_kind_glyph(canvas, cx, cy, ring_r * 0.56, entry, look)?;
+        match entry.percent {
+            Some(p) => {
+                let (arc, track) = ring_colors(p, look.dark || look.is_glass());
+                card::gauge(canvas, cx, cy, ring_r, ring_w, f32::from(p), track, arc)?;
+                paint_kind_glyph(canvas, cx, cy, ring_r * 0.52, entry, look)?;
+            }
+            None => {
+                paint_connected_medallion(canvas, cx, cy, ring_r, entry, look, false)?;
+            }
+        }
 
         let label = match entry.percent {
             Some(p) if entry.charging => format!("{p}% ⚡"),
             Some(p) => format!("{p}%"),
-            None => entry.name.clone(),
+            None => strings::text().battery_connected.to_owned(),
         };
-        let sub_name = if entry.percent.is_some() {
-            Some(short_name(&entry.name, 7))
-        } else {
-            None
+        let label_color = match entry.percent {
+            Some(p) if p <= 20 => {
+                if look.dark || look.is_glass() {
+                    rgb(0xFF, 0x69, 0x61)
+                } else {
+                    rgb(0xD9, 0x2B, 0x20)
+                }
+            }
+            _ => look.ink(),
         };
-        let text_top = cy + ring_r + s * 0.025;
+        let text_top = cy + ring_r + s * 0.028;
         canvas.text(
             &label,
-            Rect::new(qx + 1.0, text_top, cell_w - 2.0, s * 0.095),
-            &cjk(s * 0.072, Weight::Semibold).align(Align::Center),
-            &Paint::solid(look.ink()),
+            Rect::new(qx + 1.0, text_top, cell_w - 2.0, s * 0.085),
+            &cjk(s * 0.066, Weight::Semibold).align(Align::Center),
+            &Paint::solid(label_color),
         )?;
-        if let Some(sub_label) = sub_name {
-            canvas.text(
-                &sub_label,
-                Rect::new(qx + 1.0, text_top + s * 0.088, cell_w - 2.0, s * 0.075),
-                &cjk(s * 0.052, Weight::Regular).align(Align::Center),
-                &Paint::solid(look.sub()),
-            )?;
-        }
+        canvas.text(
+            &short_name(&entry.name, 8),
+            Rect::new(qx + 1.0, text_top + s * 0.078, cell_w - 2.0, s * 0.070),
+            &cjk(s * 0.050, Weight::Regular).align(Align::Center),
+            &Paint::solid(look.sub()),
+        )?;
     }
     Ok(())
 }
@@ -290,62 +369,84 @@ fn paint_single(
 ) -> Result<()> {
     let s = look.side;
     let cx = ox + s * 0.5;
-    let cy = oy + s * 0.36;
-    let ring_r = s * 0.21;
-    let ring_w = (s * 0.052).max(2.5);
-    let (arc, track) = ring_colors(entry.percent, look.dark);
-    let pct_value = entry.percent.map_or(100.0, f32::from);
-    card::gauge(canvas, cx, cy, ring_r, ring_w, pct_value, track, arc)?;
-    paint_kind_glyph(canvas, cx, cy, ring_r * 0.52, entry, look)?;
+    let cy = oy + s * 0.37;
+    let ring_r = s * 0.205;
 
-    let figure = match entry.percent {
-        Some(p) if entry.charging => format!("{p}% ⚡"),
-        Some(p) => format!("{p}%"),
-        None => strings::text().battery_connected.to_owned(),
-    };
-    let fig_size = if entry.percent.is_some() {
-        s * 0.145
+    if let Some(p) = entry.percent {
+        let ring_w = (s * 0.044).max(2.5);
+        let (arc, track) = ring_colors(p, look.dark || look.is_glass());
+        card::gauge(canvas, cx, cy, ring_r, ring_w, f32::from(p), track, arc)?;
+        paint_kind_glyph(canvas, cx, cy, ring_r * 0.50, entry, look)?;
+
+        let figure = if entry.charging {
+            format!("{p}% ⚡")
+        } else {
+            format!("{p}%")
+        };
+        card::centered(
+            canvas,
+            &figure,
+            Rect::new(ox + s * 0.08, oy + s * 0.625, s * 0.84, s * 0.165),
+            &cjk(s * 0.155, Weight::Bold),
+            look.ink(),
+        )?;
+        card::centered(
+            canvas,
+            &short_name(&entry.name, 16),
+            Rect::new(ox + s * 0.08, oy + s * 0.795, s * 0.84, s * 0.105),
+            &cjk(s * 0.072, Weight::Regular),
+            look.sub(),
+        )?;
     } else {
-        s * 0.095
-    };
-    card::centered(
-        canvas,
-        &figure,
-        Rect::new(ox + s * 0.08, oy + s * 0.625, s * 0.84, s * 0.16),
-        &cjk(fig_size, Weight::Semibold),
-        look.ink(),
-    )?;
-    card::centered(
-        canvas,
-        &short_name(&entry.name, 14),
-        Rect::new(ox + s * 0.08, oy + s * 0.785, s * 0.84, s * 0.11),
-        &cjk(s * 0.078, Weight::Regular),
-        look.sub(),
-    )?;
+        // Connected Bluetooth device without battery reporting: pure frosted
+        // medallion + emerald check badge, never a misleading 100% full ring.
+        paint_connected_medallion(canvas, cx, cy, ring_r, entry, look, true)?;
+        card::centered(
+            canvas,
+            &short_name(&entry.name, 14),
+            Rect::new(ox + s * 0.08, oy + s * 0.655, s * 0.84, s * 0.125),
+            &cjk(s * 0.086, Weight::Semibold),
+            look.ink(),
+        )?;
+        card::centered(
+            canvas,
+            strings::text().battery_connected,
+            Rect::new(ox + s * 0.08, oy + s * 0.785, s * 0.84, s * 0.10),
+            &cjk(s * 0.070, Weight::Regular),
+            look.sub(),
+        )?;
+    }
     Ok(())
 }
 
 fn paint_empty(canvas: &D2d, ox: f32, oy: f32, look: &Look) -> Result<()> {
     let s = look.side;
     let cx = ox + s * 0.5;
-    let cy = oy + s * 0.38;
-    let ring_r = s * 0.20;
-    let ring_w = (s * 0.044).max(2.0);
-    card::annulus(canvas, cx, cy, ring_r, ring_w, 0.0, card::TAU, look.faint())?;
-    paint_bluetooth_rune(canvas, cx, cy, ring_r * 0.55, look.sub(), (s * 0.015).max(1.2))?;
+    let cy = oy + s * 0.37;
+    let r = s * 0.195;
+    let (fill, border, _) = medallion_colors(look);
+    let circle = Rect::new(cx - r, cy - r, r * 2.0, r * 2.0);
+    canvas.fill_rounded(circle, muelle_canvas::Radius::circular(r), &Paint::solid(fill))?;
+    canvas.stroke_rounded(
+        circle,
+        muelle_canvas::Radius::circular(r),
+        &Paint::solid(border),
+        (r * 0.04).max(1.2),
+    )?;
+    paint_bluetooth_rune(canvas, cx, cy, r * 0.44, look.sub(), (s * 0.013).max(1.3))?;
 
     card::centered(
         canvas,
-        strings::text().battery_title,
-        Rect::new(ox + s * 0.08, oy + s * 0.64, s * 0.84, s * 0.12),
-        &cjk(s * 0.092, Weight::Semibold),
+        strings::text().battery_bt_none,
+        Rect::new(ox + s * 0.08, oy + s * 0.655, s * 0.84, s * 0.12),
+        &cjk(s * 0.084, Weight::Semibold),
         look.ink(),
     )?;
     card::centered(
         canvas,
-        strings::text().battery_bt_none,
-        Rect::new(ox + s * 0.08, oy + s * 0.76, s * 0.84, s * 0.10),
-        &cjk(s * 0.068, Weight::Regular),
+        strings::text().battery_title,
+        Rect::new(ox + s * 0.08, oy + s * 0.78, s * 0.84, s * 0.10),
+        &cjk(s * 0.066, Weight::Regular),
         look.sub(),
     )?;
     Ok(())
@@ -359,7 +460,7 @@ fn paint_kind_glyph(
     entry: &Entry,
     look: &Look,
 ) -> Result<()> {
-    let stroke = (radius * 0.16).max(1.1);
+    let stroke = (radius * 0.145).max(1.25);
     let ink = look.ink();
     if entry.is_host {
         // Minimal laptop/PC silhouette inside the ring.
@@ -406,9 +507,58 @@ fn paint_kind_glyph(
             )?;
             Ok(())
         }
-        DeviceKind::Input | DeviceKind::Wearable | DeviceKind::Phone | DeviceKind::Other => {
-            paint_bluetooth_rune(canvas, cx, cy, radius * 0.85, ink, stroke)
+        DeviceKind::Phone => {
+            // Crisp minimalist smartphone silhouette with subtle home bar.
+            let w = radius * 0.88;
+            let h = radius * 1.46;
+            canvas.stroke_rounded(
+                Rect::new(cx - w / 2.0, cy - h / 2.0, w, h),
+                muelle_canvas::Radius::circular(w * 0.24),
+                &Paint::solid(ink),
+                stroke,
+            )?;
+            canvas.line(
+                (cx - w * 0.18, cy + h * 0.34),
+                (cx + w * 0.18, cy + h * 0.34),
+                &Paint::solid(ink),
+                stroke,
+            )?;
+            Ok(())
         }
+        DeviceKind::Input => {
+            // Minimal wireless mouse capsule + scroll wheel tick.
+            let w = radius * 0.90;
+            let h = radius * 1.38;
+            canvas.stroke_rounded(
+                Rect::new(cx - w / 2.0, cy - h / 2.0, w, h),
+                muelle_canvas::Radius::circular(w * 0.48),
+                &Paint::solid(ink),
+                stroke,
+            )?;
+            canvas.line(
+                (cx, cy - h * 0.26),
+                (cx, cy - h * 0.04),
+                &Paint::solid(ink),
+                stroke,
+            )?;
+            Ok(())
+        }
+        DeviceKind::Wearable => {
+            // Minimal smartwatch face + top/bottom strap lugs.
+            let w = radius * 0.92;
+            let h = radius * 1.04;
+            canvas.stroke_rounded(
+                Rect::new(cx - w / 2.0, cy - h / 2.0, w, h),
+                muelle_canvas::Radius::circular(w * 0.28),
+                &Paint::solid(ink),
+                stroke,
+            )?;
+            let lug = w * 0.26;
+            canvas.line((cx - lug, cy - h * 0.74), (cx + lug, cy - h * 0.74), &Paint::solid(ink), stroke)?;
+            canvas.line((cx - lug, cy + h * 0.74), (cx + lug, cy + h * 0.74), &Paint::solid(ink), stroke)?;
+            Ok(())
+        }
+        DeviceKind::Other => paint_bluetooth_rune(canvas, cx, cy, radius * 0.78, ink, stroke),
     }
 }
 

@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/dock", "apps/fileman", "apps/index", "apps/installer", "apps/settings/src-tauri", "apps/shellhost", "apps/drop", "apps/ai", "apps/bt", "spikes"]
+members = ["crates/*", "apps/dock", "apps/fileman", "apps/index", "apps/installer", "apps/settings/src-tauri", "apps/shellhost", "apps/drop", "apps/ai", "apps/bt", "apps/content", "apps/mcp", "spikes"]
 
 [workspace.package]
-version = "0.1.9"
+version = "0.2.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 authors = ["koishi724 <lastelsie@163.com>"]

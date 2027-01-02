@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use muelle_config::{BleLockConfig, BtSyncConfig, Config, SoundConfig};
+use muelle_config::{BleLockConfig, BtSyncConfig, Config, ContentSearchConfig, SoundConfig};
 use muelle_shell::ble_lock::BleLockWatcher;
 use muelle_shell::sound::{self, SoundEvent};
 use winova_island_ipc::IslandEvent;
@@ -41,8 +41,18 @@ struct ManagedBt {
 // SAFETY: raw HANDLE is only touched inside `BT_CHILD` mutex.
 unsafe impl Send for ManagedBt {}
 
+struct ManagedContent {
+    child: Child,
+    cfg: ContentSearchConfig,
+    job: *mut c_void,
+}
+
+// SAFETY: raw HANDLE is only touched inside `CONTENT_CHILD` mutex.
+unsafe impl Send for ManagedContent {}
+
 static DROP_CHILD: Mutex<Option<Managed>> = Mutex::new(None);
 static BT_CHILD: Mutex<Option<ManagedBt>> = Mutex::new(None);
+static CONTENT_CHILD: Mutex<Option<ManagedContent>> = Mutex::new(None);
 static AGENT_WATCH: Mutex<Option<AgentWatch>> = Mutex::new(None);
 static BLE_LOCK: Mutex<Option<(BleLockConfig, Arc<BleLockWatcher>)>> = Mutex::new(None);
 static SOUND_CFG: OnceLock<Mutex<SoundConfig>> = OnceLock::new();
@@ -205,6 +215,7 @@ pub fn sync(config: &Config) {
     ensure_island_handlers();
     sync_sound(&config.sound);
     sync_drop(config);
+    sync_content(&config.content_search);
     sync_bt(&config.bt_sync);
     sync_agent_watch(config.dynamic_island);
     sync_ble_lock(&config.ble_lock);
@@ -470,6 +481,73 @@ fn sync_drop(config: &Config) {
     }
 }
 
+fn stop_content_inner(slot: &mut Option<ManagedContent>) {
+    if let Some(mut m) = slot.take() {
+        if !matches!(m.child.try_wait(), Ok(Some(_))) {
+            let _ = m.child.kill();
+            let _ = m.child.wait();
+        }
+        if !m.job.is_null() {
+            // SAFETY: valid job handle owned by this `ManagedContent`.
+            unsafe {
+                let _ = CloseHandle(m.job);
+            }
+        }
+    }
+}
+
+fn sync_content(cfg: &ContentSearchConfig) {
+    let Ok(mut guard) = CONTENT_CHILD.lock() else {
+        return;
+    };
+    if !cfg.enabled {
+        stop_content_inner(&mut guard);
+        return;
+    }
+    if let Some(m) = guard.as_mut() {
+        let alive = matches!(m.child.try_wait(), Ok(None));
+        if alive && m.cfg == *cfg {
+            return;
+        }
+        stop_content_inner(&mut guard);
+    }
+
+    let Some(exe) = sidecar_exe("winova-content.exe") else {
+        crate::trace::line(format_args!(
+            "sidecars: winova-content.exe 不在当前 exe 同目录，跳过启动"
+        ));
+        return;
+    };
+
+    let mut cmd = Command::new(&exe);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    match cmd.spawn() {
+        Ok(child) => {
+            let job = attach_kill_on_close_job(&child);
+            crate::trace::line(format_args!(
+                "sidecars: 已启动 winova-content.exe pid={}",
+                child.id()
+            ));
+            *guard = Some(ManagedContent {
+                child,
+                cfg: cfg.clone(),
+                job,
+            });
+        }
+        Err(e) => {
+            crate::trace::line(format_args!("sidecars: 启动 winova-content.exe 失败: {e}"));
+        }
+    }
+}
+
 /// Kills and reaps all managed on-demand child processes and watchers. Called
 /// on config disable, `WM_ENDSESSION`, `WM_DESTROY` and after `app::run()` returns.
 pub fn stop_all() {
@@ -486,5 +564,8 @@ pub fn stop_all() {
     }
     if let Ok(mut guard) = DROP_CHILD.lock() {
         stop_child_inner(&mut guard);
+    }
+    if let Ok(mut guard) = CONTENT_CHILD.lock() {
+        stop_content_inner(&mut guard);
     }
 }

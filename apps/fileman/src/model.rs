@@ -33,11 +33,33 @@ pub struct Entry {
     pub origin: Option<String>,
 }
 
+/// Adds the Win32 `\\?\` verbatim prefix for absolute paths at or above 240
+/// characters so `std::fs` and Win32 file APIs do not silently fail past MAX_PATH.
+#[must_use]
+pub fn long_path(path: &Path) -> std::borrow::Cow<'_, Path> {
+    let s = path.to_string_lossy();
+    if s.starts_with(r"\\?\") || s.starts_with(r"\\.\") || s.chars().count() < 240 {
+        return std::borrow::Cow::Borrowed(path);
+    }
+    if let Some(rest) = s.strip_prefix(r"\\") {
+        return std::borrow::Cow::Owned(PathBuf::from(format!(r"\\?\UNC\{rest}")));
+    }
+    let bytes = s.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        return std::borrow::Cow::Owned(PathBuf::from(format!(r"\\?\{s}")));
+    }
+    std::borrow::Cow::Borrowed(path)
+}
+
 impl Entry {
     fn load(path: PathBuf) -> Option<Self> {
         let name = path.file_name()?.to_string_lossy().into_owned();
         let mut data = WIN32_FILE_ATTRIBUTE_DATA::default();
-        let wide = HSTRING::from(path.as_os_str());
+        let wide = HSTRING::from(long_path(&path).as_os_str());
         // SAFETY: the path outlives the call and `data` is a valid out-parameter.
         let known =
             unsafe { GetFileAttributesExW(&wide, GetFileExInfoStandard, (&raw mut data).cast()) }
@@ -120,12 +142,143 @@ impl Entry {
 
 /// Virtual directory path for the "最近使用" (Recents) view.
 pub const RECENTS_PATH: &str = "winova:recents";
+/// Virtual directory path for the "暂存与大文件" (Inbox & Large Files) view.
+pub const INBOX_PATH: &str = "winova:inbox";
 
 /// Whether `path` points to the virtual Recents view.
 #[must_use]
 pub fn is_recents(path: &Path) -> bool {
     path.to_str()
         .is_some_and(|s| s.eq_ignore_ascii_case(RECENTS_PATH))
+}
+
+/// Whether `path` points to the virtual Inbox & Large Files view.
+#[must_use]
+pub fn is_inbox(path: &Path) -> bool {
+    path.to_str()
+        .is_some_and(|s| s.eq_ignore_ascii_case(INBOX_PATH))
+}
+
+/// Filter capsule on the "暂存与大文件" aggregation view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InboxFilter {
+    #[default]
+    All,
+    Installers,
+    Large,
+    Stale,
+}
+
+impl InboxFilter {
+    pub const LABELS: [&'static str; 4] = ["全部", "安装包", ">50MB", "超14天"];
+
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Installers,
+            2 => Self::Large,
+            3 => Self::Stale,
+            _ => Self::All,
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::All => 0,
+            Self::Installers => 1,
+            Self::Large => 2,
+            Self::Stale => 3,
+        }
+    }
+
+    pub fn accepts(self, entry: &Entry, now_secs: u64) -> bool {
+        if entry.folder {
+            return false;
+        }
+        match self {
+            Self::All => true,
+            Self::Installers => entry
+                .path
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .is_some_and(|ext| {
+                    matches!(ext.as_str(), "exe" | "msi" | "zip" | "rar" | "7z")
+                }),
+            Self::Large => entry.size > 50 * 1024 * 1024,
+            Self::Stale => entry
+                .modified
+                .is_some_and(|m| now_secs.saturating_sub(m) > 14 * 86_400),
+        }
+    }
+}
+
+/// Maximum number of aggregated rows returned by `read_inbox`.
+const INBOX_LIMIT: usize = 200;
+
+/// Collects files under `dir` up to `max_depth` directory levels deep,
+/// skipping hidden/system/reparse-point folders and `desktop.ini`.
+pub fn collect_inbox_dir(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<Entry>) {
+    use std::os::windows::fs::MetadataExt;
+    const SKIP_ATTRS: u32 = 0x2 | 0x4 | 0x400; // HIDDEN | SYSTEM | REPARSE_POINT
+    let Ok(reader) = std::fs::read_dir(long_path(dir)) else {
+        return;
+    };
+    for item in reader.filter_map(|r| r.ok()) {
+        if item.file_name().to_string_lossy().eq_ignore_ascii_case("desktop.ini") {
+            continue;
+        }
+        let attrs = item.metadata().map(|m| m.file_attributes()).unwrap_or(0);
+        if attrs & SKIP_ATTRS != 0 {
+            continue;
+        }
+        let path = item.path();
+        if attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
+            if depth < max_depth {
+                collect_inbox_dir(&path, depth + 1, max_depth, out);
+            }
+        } else if let Some(mut e) = Entry::load(path) {
+            e.origin = e.path.parent().map(|p| p.to_string_lossy().into_owned());
+            out.push(e);
+        }
+    }
+}
+
+fn user_inbox_roots() -> Vec<PathBuf> {
+    let home = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("C:\\Users\\Default"));
+    vec![home.join("Desktop"), home.join("Downloads")]
+}
+
+/// Reads the "暂存与大文件" aggregation: user Desktop + Downloads scanned
+/// recursively at most 2 levels deep, filtered and capped at 200 real files.
+/// Pure aggregation — zero popups, zero background AI, zero index service IO.
+pub fn read_inbox(filter: InboxFilter) -> Vec<Entry> {
+    let mut all = Vec::new();
+    for root in user_inbox_roots() {
+        collect_inbox_dir(&root, 1, 2, &mut all);
+    }
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut out: Vec<Entry> = all
+        .into_iter()
+        .filter(|e| filter.accepts(e, now_secs))
+        .collect();
+    match filter {
+        InboxFilter::Large => out.sort_by(|a, b| {
+            b.size
+                .cmp(&a.size)
+                .then_with(|| b.modified.cmp(&a.modified))
+        }),
+        _ => out.sort_by(|a, b| {
+            b.modified
+                .cmp(&a.modified)
+                .then_with(|| b.size.cmp(&a.size))
+        }),
+    }
+    out.truncate(INBOX_LIMIT);
+    out
 }
 
 /// Reads Windows Recent items into Fileman rows, newest first.
@@ -159,7 +312,7 @@ pub fn read_recents() -> Vec<Entry> {
 
 /// Reads a folder into rows, folders first.
 pub fn read_folder(path: &Path) -> Vec<Entry> {
-    let Ok(reader) = std::fs::read_dir(path) else {
+    let Ok(reader) = std::fs::read_dir(long_path(path)) else {
         return Vec::new();
     };
     let mut entries: Vec<Entry> = reader
@@ -444,6 +597,13 @@ pub fn sidebar(home: &Path, cwd: &Path, height: f32, pins: &[PathBuf]) -> Vec<Si
     rows.push(recents);
     y += 30.0;
 
+    let mut inbox = mk(RowKind::Place, "暂存与大文件", 30.0, y);
+    inbox.icon = Some(Ico::Folder);
+    inbox.path = Some(PathBuf::from(INBOX_PATH));
+    inbox.selected = is_inbox(cwd);
+    rows.push(inbox);
+    y += 30.0;
+
     let mut top = mk(RowKind::Place, "首页", 30.0, y);
     top.icon = Some(Ico::Home);
     top.path = Some(home.to_path_buf());
@@ -486,7 +646,9 @@ pub fn sidebar(home: &Path, cwd: &Path, height: f32, pins: &[PathBuf]) -> Vec<Si
     rows.push(mk(RowKind::Group, "设备", 26.0, y));
     y += 26.0;
 
-    let special = is_recents(cwd) || muelle_shell::recycle_bin::is_bin(&cwd.to_string_lossy());
+    let special = is_recents(cwd)
+        || is_inbox(cwd)
+        || muelle_shell::recycle_bin::is_bin(&cwd.to_string_lossy());
     for root in drive_roots() {
         let letter = root.to_string_lossy().trim_end_matches('\\').to_string();
         let label = format!("{} ({letter})", volume_label(&root));
@@ -580,6 +742,13 @@ pub fn crumbs(path: &Path) -> Vec<Crumb> {
     if is_recents(path) {
         return vec![Crumb {
             label: "最近使用".into(),
+            path: Some(path.to_path_buf()),
+            separator: false,
+        }];
+    }
+    if is_inbox(path) {
+        return vec![Crumb {
+            label: "暂存与大文件".into(),
             path: Some(path.to_path_buf()),
             separator: false,
         }];
@@ -714,6 +883,32 @@ pub struct ColumnView {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn long_path_prefixes_disk_and_unc_only_past_threshold() {
+        use super::long_path;
+        let short = std::path::Path::new(r"C:\Users\test\a.txt");
+        assert_eq!(long_path(short).as_ref(), short);
+
+        // 240+ chars absolute disk path gains \\?\ verbatim prefix.
+        let deep = format!(r"C:\deep\{}\file.txt", "a".repeat(240));
+        let lp = long_path(std::path::Path::new(&deep));
+        assert!(lp.to_string_lossy().starts_with(r"\\?\C:\deep\"));
+        // Idempotent on already verbatim paths.
+        let twice = long_path(lp.as_ref());
+        assert_eq!(twice, lp);
+        assert_eq!(lp.to_string_lossy().matches(r"\\?\").count(), 1);
+
+        // UNC path uses \\?\UNC\ prefix; relative path is never rewritten.
+        let unc = format!(r"\\server\share\{}\f.bin", "d".repeat(240));
+        let lu = long_path(std::path::Path::new(&unc));
+        assert!(lu.to_string_lossy().starts_with(r"\\?\UNC\server\share\"));
+        let rel = format!(r"rel\folder\{}\f.bin", "d".repeat(240));
+        assert_eq!(
+            long_path(std::path::Path::new(&rel)).as_ref(),
+            std::path::Path::new(&rel)
+        );
+    }
+
+    #[test]
     fn shortcut_display_hides_only_lnk_and_keeps_real_name() {
         let entry = super::Entry {
             name: "Photoshop.lnk".into(),
@@ -762,5 +957,97 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].label, "最近使用");
         assert!(is_recents(Path::new(RECENTS_PATH)));
+    }
+
+    #[test]
+    fn inbox_sidebar_sits_below_recents_and_has_breadcrumb() {
+        let home = std::env::temp_dir();
+        let cwd = PathBuf::from(INBOX_PATH);
+        assert!(is_inbox(&cwd) && is_inbox(Path::new("WINOVA:INBOX")));
+        assert!(!is_inbox(Path::new(RECENTS_PATH)));
+
+        let rows = sidebar(&home, &cwd, 720.0, &[]);
+        let rec_pos = rows.iter().position(|r| r.label == "最近使用").unwrap();
+        let inbox_pos = rows.iter().position(|r| r.label == "暂存与大文件").unwrap();
+        assert_eq!(inbox_pos, rec_pos + 1, "inbox sits immediately below recents");
+        let row = &rows[inbox_pos];
+        assert!(row.selected);
+        assert_eq!(row.path.as_deref(), Some(Path::new(INBOX_PATH)));
+
+        let items = crumbs(&cwd);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "暂存与大文件");
+    }
+
+    fn fake_file(name: &str, size: u64, modified: Option<u64>) -> Entry {
+        Entry {
+            name: name.to_string(),
+            path: PathBuf::from(format!("C:\\tmp\\{name}")),
+            folder: false,
+            hidden: false,
+            size,
+            modified,
+            kind: FileKind::of(name, false),
+            origin: None,
+        }
+    }
+
+    #[test]
+    fn inbox_filter_rules_match_spec() {
+        let now = 1_000_000_000u64;
+        assert!(InboxFilter::All.accepts(&fake_file("notes.txt", 10, None), now));
+        for name in ["a.exe", "b.MSI", "c.zip", "d.Rar", "e.7z"] {
+            assert!(InboxFilter::Installers.accepts(&fake_file(name, 10, None), now), "{name}");
+        }
+        assert!(!InboxFilter::Installers.accepts(&fake_file("f.dmg", 10, None), now));
+        assert!(!InboxFilter::Installers.accepts(&fake_file("doc.pdf", 10, None), now));
+
+        assert!(!InboxFilter::Large.accepts(&fake_file("eq.exe", 50 * 1024 * 1024, None), now));
+        assert!(InboxFilter::Large.accepts(&fake_file("gt.exe", 50 * 1024 * 1024 + 1, None), now));
+
+        assert!(InboxFilter::Stale.accepts(
+            &fake_file("old.txt", 10, Some(now - 14 * 86_400 - 60)),
+            now
+        ));
+        assert!(!InboxFilter::Stale.accepts(
+            &fake_file("recent.txt", 10, Some(now - 10 * 86_400)),
+            now
+        ));
+        assert!(!InboxFilter::Stale.accepts(&fake_file("unknown.txt", 10, None), now));
+    }
+
+    #[test]
+    fn collect_inbox_dir_caps_depth_two_and_skips_hidden_and_desktop_ini() {
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_HIDDEN, SetFileAttributesW,
+        };
+        let root = std::env::temp_dir().join(format!(
+            "winova-inbox-model-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("sub").join("deep")).unwrap();
+        std::fs::create_dir_all(root.join("hdir")).unwrap();
+        std::fs::write(root.join("top.exe"), b"1").unwrap();
+        std::fs::write(root.join("desktop.ini"), b"[.ShellClassInfo]").unwrap();
+        std::fs::write(root.join("sub").join("mid.zip"), b"2").unwrap();
+        std::fs::write(root.join("sub").join("deep").join("low.exe"), b"3").unwrap();
+        std::fs::write(root.join("hdir").join("inside.exe"), b"4").unwrap();
+        std::fs::write(root.join("hfile.txt"), b"5").unwrap();
+
+        // SAFETY: valid paths in this test's own temp folder.
+        unsafe {
+            let hdir_w = HSTRING::from(root.join("hdir").as_os_str());
+            let hfile_w = HSTRING::from(root.join("hfile.txt").as_os_str());
+            let _ = SetFileAttributesW(&hdir_w, FILE_ATTRIBUTE_HIDDEN);
+            let _ = SetFileAttributesW(&hfile_w, FILE_ATTRIBUTE_HIDDEN);
+        }
+
+        let mut found = Vec::new();
+        collect_inbox_dir(&root, 1, 2, &mut found);
+        let mut names: Vec<&str> = found.iter().map(|e| e.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(names, vec!["mid.zip", "top.exe"], "depth<=2, hidden & desktop.ini skipped");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

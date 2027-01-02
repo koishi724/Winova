@@ -68,8 +68,8 @@ use windows::{
 };
 use windows_numerics::{Vector2, Vector3};
 use winova_island_ipc::{
-    AgentRunState, AgentTool, BtControlCommand, CallState, IslandEvent, PipeServer, ToastKind,
-    copy_text_to_clipboard, send_bt_control,
+    AgentRunState, AgentTool, ApprovalReply, BtControlCommand, CallState, IslandEvent, PipeServer,
+    ToastKind, copy_text_to_clipboard, send_approval_reply, send_bt_control,
 };
 
 use crate::{
@@ -98,12 +98,14 @@ const FRAME_MS: u32 = 16;
 const EXPIRY_MS: u32 = 250;
 const OUTSIDE_MS: u32 = 50;
 
-// Plump Apple-grade visual tokens (logical px at 96 DPI)
+// Plump Apple-grade visual tokens (logical px at 96 DPI).
+// Generous pill backdrop around unchanged inner content sizes so circular left
+// badges sit concentrically inside the semicircular ends (`(38 - 22) / 2 = 8px`).
 const TOP_MARGIN: f32 = 3.0;
-const COMPACT_H: f32 = 32.0;
-const COMPACT_RADIUS: f32 = 16.0;
+const COMPACT_H: f32 = 38.0;
+const COMPACT_RADIUS: f32 = 19.0;
 const SPLIT_GAP: f32 = 8.0;
-const EXPANDED_RADIUS: f32 = 28.0;
+const EXPANDED_RADIUS: f32 = 30.0;
 const SHADOW_PAD: f32 = 22.0;
 
 /// Pure 100% opaque obsidian Dynamic Island surface (`#0B0D12`, alpha 255).
@@ -164,6 +166,11 @@ pub fn set_cancel_lock_handler(handler: impl Fn() + Send + Sync + 'static) {
     if let Ok(mut slot) = lock.lock() {
         *slot = Some(Box::new(handler));
     }
+}
+
+/// Whether the Dynamic Island is currently enabled in user settings.
+pub fn is_enabled() -> bool {
+    ENABLED.load(Ordering::Acquire)
 }
 
 fn emit_sound(cue: IslandSoundCue) {
@@ -423,6 +430,16 @@ struct SmsActivity {
 }
 
 #[derive(Clone, Debug)]
+struct ApprovalActivity {
+    id: String,
+    tool: AgentTool,
+    title: String,
+    detail: String,
+    expires_at: Instant,
+    total_secs: u32,
+}
+
+#[derive(Clone, Debug)]
 struct CallActivity {
     caller: String,
     number: String,
@@ -457,6 +474,7 @@ struct ProgressActivity {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SlotKind {
+    Approval,
     Call,
     LockCountdown,
     Sms,
@@ -483,6 +501,8 @@ enum HitAction {
     CallReject,
     CallMute,
     CancelLock,
+    ApproveAgent,
+    RejectAgent,
 }
 
 struct HitZone {
@@ -525,7 +545,11 @@ struct DynamicIsland {
     music_progress_geom: Option<CompositionRoundedRectangleGeometry>,
     music_progress_visual: Option<ShapeVisual>,
     music_progress_rail: (f32, f32, f32, f32),
-    music_indet_phase: f32,
+
+    // Approval countdown bar fill (zero-alloc 60fps shrinking)
+    approval_progress_geom: Option<CompositionRoundedRectangleGeometry>,
+    approval_progress_visual: Option<ShapeVisual>,
+    approval_progress_rail: (f32, f32, f32, f32),
 
     // Springs (logical px)
     w_spring: Spring2,
@@ -546,6 +570,7 @@ struct DynamicIsland {
     usage: Option<UsageMonitor>,
     _pipe: Option<PipeServer>,
 
+    approval: Option<ApprovalActivity>,
     call: Option<CallActivity>,
     lock_countdown: Option<LockCountdownActivity>,
     agent: Option<AgentActivity>,
@@ -686,7 +711,9 @@ impl DynamicIsland {
             music_progress_geom: None,
             music_progress_visual: None,
             music_progress_rail: (0.0, 0.0, 0.0, 0.0),
-            music_indet_phase: 0.0,
+            approval_progress_geom: None,
+            approval_progress_visual: None,
+            approval_progress_rail: (0.0, 0.0, 0.0, 0.0),
             w_spring: Spring2::new(96.0),
             h_spring: Spring2::new(COMPACT_H),
             r_spring: Spring2::new(COMPACT_RADIUS),
@@ -702,6 +729,7 @@ impl DynamicIsland {
             music_paused_at: None,
             usage,
             _pipe: pipe,
+            approval: None,
             call: None,
             lock_countdown: None,
             agent: None,
@@ -737,6 +765,7 @@ impl DynamicIsland {
 
     fn resolve_slots(&self) -> (Option<SlotKind>, Option<SlotKind>) {
         let now = Instant::now();
+        let has_approval = self.approval.as_ref().is_some_and(|a| now < a.expires_at);
         let has_call = self.call.as_ref().is_some_and(|c| now < c.expires_at);
         let has_lock = self.lock_countdown.is_some();
         let has_sms = self.sms.as_ref().is_some_and(|s| now < s.expires_at);
@@ -748,7 +777,10 @@ impl DynamicIsland {
         let has_agent = self.agent.is_some();
         let has_music = self.music_active(now);
 
-        let mut active: Vec<SlotKind> = Vec::with_capacity(7);
+        let mut active: Vec<SlotKind> = Vec::with_capacity(8);
+        if has_approval {
+            active.push(SlotKind::Approval);
+        }
         if has_call {
             active.push(SlotKind::Call);
         }
@@ -789,41 +821,47 @@ impl DynamicIsland {
             .is_some_and(|paused| now.saturating_duration_since(paused) < MUSIC_PAUSE_TTL)
     }
 
-    /// Plump, balanced Apple Dynamic Island proportions (avoids skinny long noodles).
+    /// Plump, balanced Apple Dynamic Island proportions with generous breathing
+    /// room around unchanged inner content sizes.
     fn target_metrics(&self) -> (f32, f32, f32, f32, f32) {
         if let Some(exp) = self.expanded {
             let (w, h) = match exp {
-                SlotKind::Call => (336.0, 134.0),
-                SlotKind::LockCountdown => (320.0, 108.0),
-                SlotKind::Music => (336.0, 148.0),
-                SlotKind::Sms => (328.0, 126.0),
+                SlotKind::Approval => (372.0, 148.0),
+                SlotKind::Call => (356.0, 148.0),
+                SlotKind::LockCountdown => (340.0, 122.0),
+                SlotKind::Music => {
+                    let has_timeline = self.track.as_ref().is_some_and(|t| t.timeline.is_some());
+                    (356.0, if has_timeline { 162.0 } else { 146.0 })
+                }
+                SlotKind::Sms => (348.0, 140.0),
                 SlotKind::Agent => {
                     let count = usage::active_providers().count();
                     let extra = if count > 0 { 52.0 + ((count.saturating_sub(1)) / 2) as f32 * 26.0 } else { 0.0 };
-                    (352.0, 124.0 + extra)
+                    (372.0, 138.0 + extra)
                 }
-                SlotKind::Progress => (332.0, 114.0),
-                SlotKind::Toast => (310.0, 92.0),
+                SlotKind::Progress => (352.0, 128.0),
+                SlotKind::Toast => (330.0, 106.0),
             };
             return (w, h, EXPANDED_RADIUS, 0.0, 0.0);
         }
 
         let Some(primary) = self.primary else {
-            return (96.0, COMPACT_H, COMPACT_RADIUS, 0.0, 0.0);
+            return (108.0, COMPACT_H, COMPACT_RADIUS, 0.0, 0.0);
         };
 
         let main_w = match primary {
-            SlotKind::Call => 260.0,
-            SlotKind::LockCountdown => 240.0,
-            SlotKind::Sms => 232.0,
-            SlotKind::Toast => 204.0,
-            SlotKind::Progress => 214.0,
-            SlotKind::Music => 194.0,
+            SlotKind::Approval => 264.0,
+            SlotKind::Call => 278.0,
+            SlotKind::LockCountdown => 258.0,
+            SlotKind::Sms => 250.0,
+            SlotKind::Toast => 222.0,
+            SlotKind::Progress => 232.0,
+            SlotKind::Music => 212.0,
             SlotKind::Agent => match self.agent.as_ref().map(|a| a.state) {
                 // Signature compact twin-badge pill `[AI Tool Icon | ✓]`
-                Some(AgentRunState::Done) => 86.0,
-                Some(AgentRunState::Waiting) => 214.0,
-                _ => 192.0,
+                Some(AgentRunState::Done) => 100.0,
+                Some(AgentRunState::Waiting) => 232.0,
+                _ => 210.0,
             },
         };
 
@@ -832,7 +870,7 @@ impl DynamicIsland {
             Some(SlotKind::Agent)
                 if self.agent.as_ref().is_some_and(|a| a.state == AgentRunState::Done) =>
             {
-                (68.0, SPLIT_GAP)
+                (80.0, SPLIT_GAP)
             }
             Some(_) => (COMPACT_H, SPLIT_GAP),
         };
@@ -1041,13 +1079,70 @@ impl DynamicIsland {
                         },
                     });
                 }
+                IslandEvent::AgentApprovalRequest {
+                    id,
+                    tool,
+                    title,
+                    detail,
+                    timeout_secs,
+                } => {
+                    // Reject any superseded pending request so its MCP caller never hangs.
+                    if let Some(prev) = self.approval.take() {
+                        std::thread::spawn(move || {
+                            let _ = send_approval_reply(&ApprovalReply {
+                                id: prev.id,
+                                approved: false,
+                                reason: "superseded".to_owned(),
+                            });
+                        });
+                    }
+                    let secs = timeout_secs.clamp(5, 300);
+                    trigger_glow = Some(AMBER);
+                    emit_sound(IslandSoundCue::AiDone);
+                    self.approval = Some(ApprovalActivity {
+                        id,
+                        tool,
+                        title: if title.trim().is_empty() {
+                            "AI 请求执行高风险操作".to_owned()
+                        } else {
+                            title
+                        },
+                        detail,
+                        expires_at: Instant::now() + Duration::from_secs(u64::from(secs)),
+                        total_secs: secs,
+                    });
+                    self.expanded = Some(SlotKind::Approval);
+                }
                 IslandEvent::Clear { id } => {
                     if let Some(target_id) = id {
                         if self.progress.as_ref().is_some_and(|p| p.id == target_id) {
                             self.progress = None;
                         }
+                        if self.approval.as_ref().is_some_and(|a| a.id == target_id)
+                            && let Some(prev) = self.approval.take()
+                        {
+                            std::thread::spawn(move || {
+                                let _ = send_approval_reply(&ApprovalReply {
+                                    id: prev.id,
+                                    approved: false,
+                                    reason: "cleared".to_owned(),
+                                });
+                            });
+                            if self.expanded == Some(SlotKind::Approval) {
+                                self.expanded = None;
+                            }
+                        }
                     } else {
                         emit_sound(IslandSoundCue::CallStop);
+                        if let Some(prev) = self.approval.take() {
+                            std::thread::spawn(move || {
+                                let _ = send_approval_reply(&ApprovalReply {
+                                    id: prev.id,
+                                    approved: false,
+                                    reason: "cleared".to_owned(),
+                                });
+                            });
+                        }
                         self.call = None;
                         self.lock_countdown = None;
                         self.agent = None;
@@ -1129,6 +1224,21 @@ impl DynamicIsland {
         let now = Instant::now();
         let mut changed = false;
 
+        if self.approval.as_ref().is_some_and(|a| now >= a.expires_at) {
+            if let Some(prev) = self.approval.take() {
+                std::thread::spawn(move || {
+                    let _ = send_approval_reply(&ApprovalReply {
+                        id: prev.id,
+                        approved: false,
+                        reason: "timeout".to_owned(),
+                    });
+                });
+            }
+            if self.expanded == Some(SlotKind::Approval) {
+                self.expanded = None;
+            }
+            changed = true;
+        }
         if self.call.as_ref().is_some_and(|c| now >= c.expires_at) {
             emit_sound(IslandSoundCue::CallStop);
             self.call = None;
@@ -1195,7 +1305,8 @@ impl DynamicIsland {
     }
 
     fn needs_expiry_timer(&self) -> bool {
-        self.call.is_some()
+        self.approval.is_some()
+            || self.call.is_some()
             || self.sms.is_some()
             || self.toast.is_some()
             || self.progress.as_ref().is_some_and(|p| p.expires_at.is_some())
@@ -1300,12 +1411,47 @@ impl DynamicIsland {
     }
 
     fn needs_live_music_progress(&self) -> bool {
-        self.expanded == Some(SlotKind::Music)
+        (self.expanded == Some(SlotKind::Music)
             && self.music_progress_geom.is_some()
-            && self.track.as_ref().is_some_and(|t| t.playing)
+            && self
+                .track
+                .as_ref()
+                .is_some_and(|t| t.playing && t.timeline.is_some()))
+            || (self.expanded == Some(SlotKind::Approval)
+                && self.approval_progress_geom.is_some()
+                && self.approval.is_some())
     }
 
-    fn update_music_progress(&mut self, dt: f32) -> bool {
+    fn update_approval_progress(&mut self) -> bool {
+        let Some(geom) = &self.approval_progress_geom else {
+            return false;
+        };
+        let Some(approval) = &self.approval else {
+            return false;
+        };
+        let (bar_x, bar_y, bar_w, bar_h) = self.approval_progress_rail;
+        if bar_w <= 0.0 || bar_h <= 0.0 {
+            return false;
+        }
+        let rem = approval
+            .expires_at
+            .saturating_duration_since(Instant::now())
+            .as_secs_f32();
+        let frac = (rem / (approval.total_secs.max(1) as f32)).clamp(0.0, 1.0);
+        let fill_w = if frac > 0.001 {
+            (bar_w * frac).max(bar_h).min(bar_w)
+        } else {
+            0.0
+        };
+        let _ = geom.SetSize(Vector2::new(fill_w, bar_h));
+        if let Some(v) = &self.approval_progress_visual {
+            let _ = v.SetOffset(Vector3::new(bar_x, bar_y, 0.0));
+            let _ = v.SetSize(Vector2::new(fill_w.max(1.0), bar_h));
+        }
+        rem > 0.0
+    }
+
+    fn update_music_progress(&mut self) -> bool {
         let Some(geom) = &self.music_progress_geom else {
             return false;
         };
@@ -1316,36 +1462,20 @@ impl DynamicIsland {
         if rail_w <= 0.0 || rail_h <= 0.0 {
             return false;
         }
-        if let Some(frac) = track.progress_fraction(Instant::now()) {
-            let fill_w = if frac > 0.001 {
-                (rail_w * frac).max(rail_h).min(rail_w)
-            } else {
-                0.0
-            };
-            let _ = geom.SetSize(Vector2::new(fill_w, rail_h));
-            if let Some(v) = &self.music_progress_visual {
-                let _ = v.SetOffset(Vector3::new(rail_x, rail_y, 0.0));
-                let _ = v.SetSize(Vector2::new(fill_w.max(1.0), rail_h));
-            }
-            return track.playing;
+        let Some(frac) = track.progress_fraction(Instant::now()) else {
+            return false;
+        };
+        let fill_w = if frac > 0.001 {
+            (rail_w * frac).max(rail_h).min(rail_w)
+        } else {
+            0.0
+        };
+        let _ = geom.SetSize(Vector2::new(fill_w, rail_h));
+        if let Some(v) = &self.music_progress_visual {
+            let _ = v.SetOffset(Vector3::new(rail_x, rail_y, 0.0));
+            let _ = v.SetSize(Vector2::new(fill_w.max(1.0), rail_h));
         }
-        // Fallback when player does not publish SMTC duration: glide a soft
-        // indeterminate highlight smoothly while playing instead of freezing.
-        if track.playing {
-            self.music_indet_phase = (self.music_indet_phase + dt * 0.55) % 1.0;
-            let seg_w = (rail_w * 0.28).max(rail_h * 2.0);
-            let travel = (rail_w - seg_w).max(0.0);
-            let eased = 0.5 - 0.5 * (self.music_indet_phase * std::f32::consts::TAU).cos();
-            let offset_x = rail_x + travel * eased;
-            let _ = geom.SetSize(Vector2::new(seg_w, rail_h));
-            if let Some(v) = &self.music_progress_visual {
-                let _ = v.SetOffset(Vector3::new(offset_x, rail_y, 0.0));
-                let _ = v.SetSize(Vector2::new(seg_w, rail_h));
-            }
-            return true;
-        }
-        let _ = geom.SetSize(Vector2::new(0.0, rail_h));
-        false
+        track.playing
     }
 
     fn start_anim_timer(&mut self) {
@@ -1413,7 +1543,7 @@ impl DynamicIsland {
             let max_h = self.px(if is_exp { 18.0 } else { 14.0 });
             let min_h = self.px(4.0);
             let bar_w = self.px(if is_exp { 3.0 } else { 2.5 }).max(2.0);
-            let center_y = self.px(if is_exp { 48.0 } else { COMPACT_H / 2.0 });
+            let center_y = self.px(if is_exp { 55.0 } else { COMPACT_H / 2.0 });
             for (idx, bar) in self.eq_bars.iter().enumerate() {
                 let f1 = (self.eq_phase * (1.0 + idx as f32 * 0.27) + idx as f32 * 1.3).sin();
                 let f2 = (self.eq_phase * 1.7 + idx as f32 * 2.1).cos();
@@ -1427,7 +1557,10 @@ impl DynamicIsland {
             busy = true;
         }
 
-        if self.update_music_progress(dt) {
+        if self.update_music_progress() {
+            busy = true;
+        }
+        if self.update_approval_progress() {
             busy = true;
         }
 
@@ -1544,6 +1677,8 @@ impl DynamicIsland {
         self.eq_bars.clear();
         self.music_progress_geom = None;
         self.music_progress_visual = None;
+        self.approval_progress_geom = None;
+        self.approval_progress_visual = None;
         self.hits.clear();
         self._labels.clear();
 
@@ -1558,6 +1693,7 @@ impl DynamicIsland {
 
         if let Some(exp) = self.expanded {
             match exp {
+                SlotKind::Approval => self.draw_expanded_approval(gfx, w, h, pad)?,
                 SlotKind::Call => self.draw_expanded_call(gfx, w, h, pad)?,
                 SlotKind::LockCountdown => self.draw_expanded_lock(gfx, w, h, pad)?,
                 SlotKind::Music => self.draw_expanded_music(gfx, w, h, pad)?,
@@ -1634,19 +1770,45 @@ impl DynamicIsland {
         let scale = self.scale;
 
         match slot {
+            SlotKind::Approval => {
+                let Some(approval) = self.approval.clone() else {
+                    return Ok(());
+                };
+                let badge = self.px(22.0);
+                let by = ((h - badge) / 2.0).round();
+                let left = if is_primary { by } else { ((w - badge) / 2.0).round() };
+                self.draw_agent_icon(gfx, layers, &approval.tool, left, by, badge)?;
+                if !is_primary {
+                    return Ok(());
+                }
+                let pill_w = self.px(52.0);
+                let pill_h = self.px(21.0);
+                let pill_x = w - self.px(10.0) - pill_w;
+                let pill_y = ((h - pill_h) / 2.0).round();
+                let max_text = (pill_x - (left + badge + self.px(8.0)) - self.px(8.0)).max(self.px(44.0));
+                let lbl = gfx.text_brush_fitted(&approval.title, scale, CAPTION, true, Ink::Light, max_text)?;
+                self.place_label(layers, &lbl, left + badge + self.px(8.0), (h - lbl.height) / 2.0, 0.98)?;
+                self._labels.push(lbl);
+
+                add_rounded_shape(&c, layers, pill_x, pill_y, pill_w, pill_h, pill_h / 2.0, rgba(255, 159, 10, 68), None)?;
+                let btn = gfx.ui_text_brush("待审批", scale, 10.5, Weight::Semibold, Ink::Light, None)?;
+                self.place_label(layers, &btn, pill_x + (pill_w - btn.width) / 2.0, pill_y + (pill_h - btn.height) / 2.0, 0.98)?;
+                self._labels.push(btn);
+            }
+
             SlotKind::Call => {
                 let Some(call) = self.call.clone() else {
                     return Ok(());
                 };
                 let badge = self.px(22.0);
-                let left = if is_primary { self.px(7.0) } else { ((w - badge) / 2.0).round() };
                 let by = ((h - badge) / 2.0).round();
+                let left = if is_primary { by } else { ((w - badge) / 2.0).round() };
                 add_rounded_shape(&c, layers, left, by, badge, badge, badge / 2.0, EMERALD, None)?;
                 self.draw_fluent_glyph(gfx, layers, '\u{E717}', left, by, badge, Ink::Dark)?;
                 if !is_primary {
                     return Ok(());
                 }
-                let max_text = (w - self.px(94.0)).max(self.px(44.0));
+                let max_text = (w - self.px(104.0)).max(self.px(44.0));
                 let lbl = gfx.text_brush_fitted(&call.caller, scale, LABEL, true, Ink::Light, max_text)?;
                 self.place_label(layers, &lbl, left + badge + self.px(8.0), (h - lbl.height) / 2.0, 0.98)?;
                 self._labels.push(lbl);
@@ -1654,8 +1816,8 @@ impl DynamicIsland {
                 // Mini red/green indicators on the right
                 let dot = self.px(20.0);
                 let dy = ((h - dot) / 2.0).round();
-                add_rounded_shape(&c, layers, w - self.px(8.0) - dot * 2.0 - self.px(6.0), dy, dot, dot, dot / 2.0, CRIMSON, None)?;
-                add_rounded_shape(&c, layers, w - self.px(8.0) - dot, dy, dot, dot, dot / 2.0, EMERALD, None)?;
+                add_rounded_shape(&c, layers, w - self.px(11.0) - dot * 2.0 - self.px(6.0), dy, dot, dot, dot / 2.0, CRIMSON, None)?;
+                add_rounded_shape(&c, layers, w - self.px(11.0) - dot, dy, dot, dot, dot / 2.0, EMERALD, None)?;
             }
 
             SlotKind::LockCountdown => {
@@ -1663,22 +1825,22 @@ impl DynamicIsland {
                     return Ok(());
                 };
                 let badge = self.px(22.0);
-                let left = if is_primary { self.px(7.0) } else { ((w - badge) / 2.0).round() };
                 let by = ((h - badge) / 2.0).round();
+                let left = if is_primary { by } else { ((w - badge) / 2.0).round() };
                 add_rounded_shape(&c, layers, left, by, badge, badge, badge / 2.0, rgba(255, 159, 10, 56), None)?;
                 self.draw_tinted_symbol(gfx, layers, symbol::LOCK_W, left + self.px(4.0), by + self.px(4.0), self.px(14.0), AMBER)?;
                 if !is_primary {
                     return Ok(());
                 }
                 let text = format!("即将锁屏 · {}s", lock.seconds_left);
-                let max_text = (w - self.px(94.0)).max(self.px(50.0));
+                let max_text = (w - self.px(104.0)).max(self.px(50.0));
                 let lbl = gfx.text_brush_fitted(&text, scale, CAPTION, true, Ink::Light, max_text)?;
-                self.place_label(layers, &lbl, left + badge + self.px(7.0), (h - lbl.height) / 2.0, 0.96)?;
+                self.place_label(layers, &lbl, left + badge + self.px(8.0), (h - lbl.height) / 2.0, 0.96)?;
                 self._labels.push(lbl);
 
                 let pw = self.px(46.0);
                 let ph = self.px(20.0);
-                let px_x = w - self.px(6.0) - pw;
+                let px_x = w - self.px(10.0) - pw;
                 let py = ((h - ph) / 2.0).round();
                 add_rounded_shape(&c, layers, px_x, py, pw, ph, ph / 2.0, rgba(255, 255, 255, 32), None)?;
                 let btn = gfx.ui_text_brush("取消", scale, 11.0, Weight::Semibold, Ink::Light, None)?;
@@ -1695,8 +1857,8 @@ impl DynamicIsland {
                 if agent.state == AgentRunState::Done {
                     // Plump twin-badge pill: `[AI Tool Icon | ✓]` using crisp `symbol::CHECK_W`
                     let badge = self.px(22.0);
-                    let inset = if is_primary { self.px(9.0) } else { self.px(7.0) };
                     let by = ((h - badge) / 2.0).round();
+                    let inset = if is_primary { by + self.px(2.0) } else { by };
                     self.draw_agent_icon(gfx, layers, &agent.tool, inset, by, badge)?;
 
                     let div_x = (w / 2.0).round();
@@ -1744,9 +1906,10 @@ impl DynamicIsland {
                     return Ok(());
                 }
 
-                let badge = self.px(21.0);
-                let left = self.px(7.0);
-                self.draw_agent_icon(gfx, layers, &agent.tool, left, ((h - badge) / 2.0).round(), badge)?;
+                let badge = self.px(22.0);
+                let by = ((h - badge) / 2.0).round();
+                let left = by;
+                self.draw_agent_icon(gfx, layers, &agent.tool, left, by, badge)?;
 
                 let status_str = if !agent.title.is_empty() {
                     agent.title.clone()
@@ -1755,9 +1918,9 @@ impl DynamicIsland {
                 } else {
                     format!("{} · 运行中", agent.tool.label())
                 };
-                let max_text = (w - self.px(56.0)).max(self.px(44.0));
+                let max_text = (w - self.px(66.0)).max(self.px(44.0));
                 let label = gfx.text_brush_fitted(&status_str, scale, CAPTION, true, Ink::Light, max_text)?;
-                self.place_label(layers, &label, left + badge + self.px(7.0), (h - label.height) / 2.0, 0.96)?;
+                self.place_label(layers, &label, left + badge + self.px(8.0), (h - label.height) / 2.0, 0.96)?;
                 self._labels.push(label);
 
                 let dot_side = if agent.state == AgentRunState::Waiting {
@@ -1769,7 +1932,7 @@ impl DynamicIsland {
                 add_rounded_shape(
                     &c,
                     layers,
-                    w - self.px(9.0) - dot_side,
+                    w - self.px(12.0) - dot_side,
                     ((h - dot_side) / 2.0).round(),
                     dot_side,
                     dot_side,
@@ -1782,7 +1945,7 @@ impl DynamicIsland {
                     self.place_label(
                         layers,
                         &bang,
-                        w - self.px(9.0) - dot_side + (dot_side - bang.width) / 2.0,
+                        w - self.px(12.0) - dot_side + (dot_side - bang.width) / 2.0,
                         ((h - bang.height) / 2.0).round(),
                         1.0,
                     )?;
@@ -1795,13 +1958,14 @@ impl DynamicIsland {
                     return Ok(());
                 };
                 let art_side = self.px(22.0);
-                let art_x = if is_primary { self.px(6.0) } else { ((w - art_side) / 2.0).round() };
                 let art_y = ((h - art_side) / 2.0).round();
-                self.draw_album_art(gfx, layers, &track, art_x, art_y, art_side, self.px(6.5))?;
+                let art_x = if is_primary { art_y } else { ((w - art_side) / 2.0).round() };
+                // Pure circle album art concentric with the semicircular island end.
+                self.draw_album_art(gfx, layers, &track, art_x, art_y, art_side, art_side / 2.0)?;
                 if !is_primary {
                     return Ok(());
                 }
-                let max_text = (w - self.px(64.0)).max(self.px(44.0));
+                let max_text = (w - self.px(74.0)).max(self.px(44.0));
                 let title = gfx.text_brush_fitted(&track.title, scale, LABEL - 0.5, true, Ink::Light, max_text)?;
                 self.place_label(layers, &title, art_x + art_side + self.px(8.0), (h - title.height) / 2.0, 0.96)?;
                 self._labels.push(title);
@@ -1809,7 +1973,7 @@ impl DynamicIsland {
                 // 4 mini emerald equalizer bars
                 let bar_w = self.px(2.5).max(2.0);
                 let bar_gap = self.px(2.5).max(2.0);
-                let eq_right = w - self.px(10.0);
+                let eq_right = w - self.px(13.0);
                 let eq_color = if track.playing { EMERALD } else { rgba(255, 255, 255, 115) };
                 for i in 0..4 {
                     let bx = eq_right - (4 - i) as f32 * (bar_w + bar_gap);
@@ -1829,23 +1993,23 @@ impl DynamicIsland {
                 let Some(sms) = self.sms.clone() else {
                     return Ok(());
                 };
-                let badge = self.px(21.0);
-                let left = self.px(7.0);
+                let badge = self.px(22.0);
                 let by = ((h - badge) / 2.0).round();
-                add_rounded_shape(&c, layers, left, by, badge, badge, badge * 0.36, SKY, None)?;
+                let left = if is_primary { by } else { ((w - badge) / 2.0).round() };
+                add_rounded_shape(&c, layers, left, by, badge, badge, badge / 2.0, SKY, None)?;
                 self.draw_fluent_glyph(gfx, layers, '\u{E8BD}', left, by, badge, Ink::Dark)?;
                 if !is_primary {
                     return Ok(());
                 }
                 let text = format!("{} · {}", sms.sender, sms.code);
-                let max_text = (w - self.px(94.0)).max(self.px(50.0));
+                let max_text = (w - self.px(104.0)).max(self.px(50.0));
                 let label = gfx.text_brush_fitted(&text, scale, CAPTION, true, Ink::Light, max_text)?;
-                self.place_label(layers, &label, left + badge + self.px(7.0), (h - label.height) / 2.0, 0.98)?;
+                self.place_label(layers, &label, left + badge + self.px(8.0), (h - label.height) / 2.0, 0.98)?;
                 self._labels.push(label);
 
                 let pill_w = self.px(50.0);
                 let pill_h = self.px(21.0);
-                let pill_x = w - self.px(6.0) - pill_w;
+                let pill_x = w - self.px(10.0) - pill_w;
                 let pill_y = ((h - pill_h) / 2.0).round();
                 let (bg, txt) = if sms.copied {
                     (rgba(48, 209, 88, 66), "已复制")
@@ -1862,9 +2026,9 @@ impl DynamicIsland {
                 let Some(toast) = self.toast.clone() else {
                     return Ok(());
                 };
-                let badge = self.px(21.0);
-                let left = if is_primary { self.px(7.0) } else { ((w - badge) / 2.0).round() };
+                let badge = self.px(22.0);
                 let by = ((h - badge) / 2.0).round();
+                let left = if is_primary { by } else { ((w - badge) / 2.0).round() };
                 self.draw_toast_icon(gfx, layers, toast.kind, left, by, badge)?;
                 if !is_primary {
                     return Ok(());
@@ -1874,7 +2038,7 @@ impl DynamicIsland {
                 } else {
                     format!("{} · {}", toast.title, toast.subtitle)
                 };
-                let max_text = (w - self.px(42.0)).max(self.px(50.0));
+                let max_text = (w - self.px(52.0)).max(self.px(50.0));
                 let label = gfx.text_brush_fitted(&text, scale, CAPTION, true, Ink::Light, max_text)?;
                 self.place_label(layers, &label, left + badge + self.px(8.0), (h - label.height) / 2.0, 0.96)?;
                 self._labels.push(label);
@@ -1884,12 +2048,12 @@ impl DynamicIsland {
                 let Some(prog) = self.progress.clone() else {
                     return Ok(());
                 };
-                let badge = self.px(21.0);
-                let left = if is_primary { self.px(7.0) } else { ((w - badge) / 2.0).round() };
+                let badge = self.px(22.0);
                 let by = ((h - badge) / 2.0).round();
+                let left = if is_primary { by } else { ((w - badge) / 2.0).round() };
                 if prog.done {
                     add_rounded_shape(&c, layers, left, by, badge, badge, badge / 2.0, rgba(48, 209, 88, 52), None)?;
-                    self.draw_tinted_symbol(gfx, layers, symbol::CHECK_W, left + self.px(4.0), by + self.px(4.0), self.px(13.0), EMERALD)?;
+                    self.draw_tinted_symbol(gfx, layers, symbol::CHECK_W, left + self.px(4.5), by + self.px(4.5), self.px(13.0), EMERALD)?;
                 } else {
                     self.draw_toast_icon(gfx, layers, prog.kind, left, by, badge)?;
                 }
@@ -1904,7 +2068,7 @@ impl DynamicIsland {
                     "处理中…".to_owned()
                 };
                 let text = format!("{} · {pct}", prog.title);
-                let max_text = (w - self.px(42.0)).max(self.px(50.0));
+                let max_text = (w - self.px(52.0)).max(self.px(50.0));
                 let label = gfx.text_brush_fitted(&text, scale, CAPTION, true, Ink::Light, max_text)?;
                 self.place_label(layers, &label, left + badge + self.px(8.0), (h - label.height) / 2.0, 0.96)?;
                 self._labels.push(label);
@@ -1913,7 +2077,98 @@ impl DynamicIsland {
         Ok(())
     }
 
-    /// Apple 3-tier golden-ratio expanded music card (`336 × 148`, crisp Phosphor symbols!).
+    /// Interactive human-in-the-loop approval card for MCP Agent actions.
+    fn draw_expanded_approval(&mut self, gfx: &Gfx, w: f32, h: f32, pad: f32) -> Result<()> {
+        let Some(approval) = self.approval.clone() else {
+            return Ok(());
+        };
+        let c = self.compositor.clone();
+        let layers = self.pill_content.Children()?;
+        let scale = self.scale;
+
+        let inset_x = self.px(24.0);
+        let top_y = self.px(22.0);
+        let badge = self.px(40.0);
+        self.draw_agent_icon(gfx, &layers, &approval.tool, inset_x, top_y, badge)?;
+
+        let chip_w = self.px(74.0);
+        let chip_h = self.px(22.0);
+        let chip_x = w - inset_x - chip_w;
+        add_rounded_shape(&c, &layers, chip_x, top_y + self.px(2.0), chip_w, chip_h, chip_h / 2.0, rgba(255, 159, 10, 58), Some(rgba(255, 159, 10, 140)))?;
+        let cl = gfx.ui_text_brush("需要审批", scale, 10.5, Weight::Semibold, Ink::Light, None)?;
+        self.place_label(&layers, &cl, chip_x + (chip_w - cl.width) / 2.0, top_y + self.px(2.0) + (chip_h - cl.height) / 2.0, 0.98)?;
+        self._labels.push(cl);
+
+        let tx = inset_x + badge + self.px(12.0);
+        let tw = (chip_x - tx - self.px(10.0)).max(self.px(80.0));
+        let title = gfx.text_brush_fitted(&approval.title, scale, STRONG, true, Ink::Light, tw)?;
+        self.place_label(&layers, &title, tx, top_y, 0.98)?;
+        self._labels.push(title);
+
+        let detail_text = if approval.detail.trim().is_empty() {
+            format!("{} 请求执行受保护操作", approval.tool.label())
+        } else {
+            approval.detail.clone()
+        };
+        let sub = gfx.text_brush_fitted(&detail_text, scale, CAPTION, false, Ink::Light, w - tx - inset_x)?;
+        self.place_label(&layers, &sub, tx, top_y + self.px(23.0), 0.68)?;
+        self._labels.push(sub);
+
+        // Smooth zero-alloc live countdown bar above action row
+        let rem = approval.expires_at.saturating_duration_since(Instant::now()).as_secs_f32();
+        let frac = (rem / (approval.total_secs.max(1) as f32)).clamp(0.0, 1.0);
+        let bar_w = w - inset_x * 2.0;
+        let bar_y = self.px(78.0);
+        let bar_h = self.px(3.0);
+        add_rounded_shape(&c, &layers, inset_x, bar_y, bar_w, bar_h, bar_h / 2.0, rgba(255, 255, 255, 24), None)?;
+        let init_w = (bar_w * frac).max(bar_h).min(bar_w);
+        let fill_geom = c.CreateRoundedRectangleGeometry()?;
+        fill_geom.SetSize(Vector2::new(init_w, bar_h))?;
+        fill_geom.SetCornerRadius(Vector2::new(bar_h / 2.0, bar_h / 2.0))?;
+        let fill_shape = c.CreateSpriteShapeWithGeometry(&fill_geom)?;
+        fill_shape.SetFillBrush(&c.CreateColorBrushWithColor(AMBER)?)?;
+        let fill_visual = c.CreateShapeVisual()?;
+        fill_visual.SetSize(Vector2::new(init_w.max(1.0), bar_h))?;
+        fill_visual.SetOffset(Vector3::new(inset_x, bar_y, 0.0))?;
+        fill_visual.Shapes()?.Append(&fill_shape)?;
+        layers.InsertAtTop(&fill_visual)?;
+        self.approval_progress_geom = Some(fill_geom);
+        self.approval_progress_visual = Some(fill_visual);
+        self.approval_progress_rail = (inset_x, bar_y, bar_w, bar_h);
+
+        let btn_h = self.px(32.0);
+        let btn_y = h - self.px(20.0) - btn_h;
+        let mut cx = inset_x;
+        cx = self.add_action_pill(
+            gfx,
+            &layers,
+            pad,
+            cx,
+            btn_y,
+            btn_h,
+            "允许执行",
+            EMERALD,
+            Ink::Dark,
+            HitAction::ApproveAgent,
+        )?;
+        cx += self.px(10.0);
+        let _ = self.add_action_pill(
+            gfx,
+            &layers,
+            pad,
+            cx,
+            btn_y,
+            btn_h,
+            "拒绝",
+            rgba(255, 69, 58, 62),
+            Ink::Light,
+            HitAction::RejectAgent,
+        )?;
+        Ok(())
+    }
+
+    /// Apple 3-tier golden-ratio expanded music card (unchanged inner content
+    /// floating inside a slightly roomier obsidian backdrop).
     fn draw_expanded_music(&mut self, gfx: &Gfx, w: f32, h: f32, pad: f32) -> Result<()> {
         let Some(track) = self.track.clone() else {
             return Ok(());
@@ -1924,14 +2179,14 @@ impl DynamicIsland {
 
         // Top row: 62x62 album art + Title/Artist + live emerald EQ visualizer
         let art_side = self.px(62.0);
-        let art_x = self.px(18.0);
-        let art_y = self.px(18.0);
+        let art_x = self.px(24.0);
+        let art_y = self.px(24.0);
         self.draw_album_art(gfx, &layers, &track, art_x, art_y, art_side, self.px(15.0))?;
 
         let text_x = art_x + art_side + self.px(14.0);
-        let text_w = (w - text_x - self.px(46.0)).max(self.px(80.0));
+        let text_w = (w - text_x - self.px(52.0)).max(self.px(80.0));
         let title = gfx.text_brush_fitted(&track.title, scale, STRONG + 1.0, true, Ink::Light, text_w)?;
-        self.place_label(&layers, &title, text_x, self.px(25.0), 0.98)?;
+        self.place_label(&layers, &title, text_x, self.px(31.0), 0.98)?;
         self._labels.push(title);
 
         let artist_str = if track.artist.is_empty() {
@@ -1940,13 +2195,13 @@ impl DynamicIsland {
             &track.artist
         };
         let artist = gfx.text_brush_fitted(artist_str, scale, CAPTION + 0.5, false, Ink::Light, text_w)?;
-        self.place_label(&layers, &artist, text_x, self.px(49.0), 0.62)?;
+        self.place_label(&layers, &artist, text_x, self.px(55.0), 0.62)?;
         self._labels.push(artist);
 
         // Right-aligned live 4-bar emerald EQ in top row
         let bar_w = self.px(3.0).max(2.0);
         let bar_gap = self.px(3.0).max(2.0);
-        let eq_right = w - self.px(18.0);
+        let eq_right = w - self.px(24.0);
         let eq_color = if track.playing { EMERALD } else { rgba(255, 255, 255, 90) };
         for i in 0..4 {
             let bx = eq_right - (4 - i) as f32 * (bar_w + bar_gap);
@@ -1956,57 +2211,49 @@ impl DynamicIsland {
                 self.px(4.0)
             };
             let bar = make_bar_visual(&c, bar_w, bh, eq_color)?;
-            bar.SetOffset(Vector3::new(bx.round(), (self.px(48.0) - bh / 2.0).round(), 0.0))?;
+            bar.SetOffset(Vector3::new(bx.round(), (self.px(55.0) - bh / 2.0).round(), 0.0))?;
             layers.InsertAtTop(&bar)?;
             self.eq_bars.push(bar);
         }
 
-        // Middle live playback progress rail (updated per frame via DComp geometry)
-        let rail_x = self.px(20.0);
-        let rail_w = w - self.px(40.0);
-        let rail_y = self.px(92.0);
-        let rail_h = self.px(4.0);
-        add_rounded_shape(&c, &layers, rail_x, rail_y, rail_w, rail_h, rail_h / 2.0, rgba(255, 255, 255, 30), None)?;
-        let initial_frac = track.progress_fraction(Instant::now());
-        let (init_x, init_w) = match initial_frac {
-            Some(frac) => {
-                let fw = if frac > 0.001 {
-                    (rail_w * frac).max(rail_h).min(rail_w)
-                } else {
-                    0.0
-                };
-                (rail_x, fw)
-            }
-            None if track.playing => {
-                let seg_w = (rail_w * 0.28).max(rail_h * 2.0);
-                let travel = (rail_w - seg_w).max(0.0);
-                let eased = 0.5 - 0.5 * (self.music_indet_phase * std::f32::consts::TAU).cos();
-                (rail_x + travel * eased, seg_w)
-            }
-            None => (rail_x, 0.0),
-        };
-        let fill_color = if track.playing {
-            rgba(255, 255, 255, 200)
-        } else {
-            rgba(255, 255, 255, 115)
-        };
-        let fill_geom = c.CreateRoundedRectangleGeometry()?;
-        fill_geom.SetSize(Vector2::new(init_w, rail_h))?;
-        fill_geom.SetCornerRadius(Vector2::new(rail_h / 2.0, rail_h / 2.0))?;
-        let fill_shape = c.CreateSpriteShapeWithGeometry(&fill_geom)?;
-        fill_shape.SetFillBrush(&c.CreateColorBrushWithColor(fill_color)?)?;
-        let fill_visual = c.CreateShapeVisual()?;
-        fill_visual.SetSize(Vector2::new(init_w.max(1.0), rail_h))?;
-        fill_visual.SetOffset(Vector3::new(init_x, rail_y, 0.0))?;
-        fill_visual.Shapes()?.Append(&fill_shape)?;
-        layers.InsertAtTop(&fill_visual)?;
-        self.music_progress_geom = Some(fill_geom);
-        self.music_progress_visual = Some(fill_visual);
-        self.music_progress_rail = (rail_x, rail_y, rail_w, rail_h);
+        // Show the progress rail ONLY when the player reports a real SMTC
+        // timeline (`duration > 0`). Players like desktop NetEase Cloud Music
+        // publish `StartTime = EndTime = 0`, so omit the rail cleanly instead
+        // of faking progress.
+        if let Some(frac) = track.progress_fraction(Instant::now()) {
+            let rail_x = self.px(26.0);
+            let rail_w = w - self.px(52.0);
+            let rail_y = self.px(99.0);
+            let rail_h = self.px(4.0);
+            add_rounded_shape(&c, &layers, rail_x, rail_y, rail_w, rail_h, rail_h / 2.0, rgba(255, 255, 255, 30), None)?;
+            let init_w = if frac > 0.001 {
+                (rail_w * frac).max(rail_h).min(rail_w)
+            } else {
+                0.0
+            };
+            let fill_color = if track.playing {
+                rgba(255, 255, 255, 200)
+            } else {
+                rgba(255, 255, 255, 115)
+            };
+            let fill_geom = c.CreateRoundedRectangleGeometry()?;
+            fill_geom.SetSize(Vector2::new(init_w, rail_h))?;
+            fill_geom.SetCornerRadius(Vector2::new(rail_h / 2.0, rail_h / 2.0))?;
+            let fill_shape = c.CreateSpriteShapeWithGeometry(&fill_geom)?;
+            fill_shape.SetFillBrush(&c.CreateColorBrushWithColor(fill_color)?)?;
+            let fill_visual = c.CreateShapeVisual()?;
+            fill_visual.SetSize(Vector2::new(init_w.max(1.0), rail_h))?;
+            fill_visual.SetOffset(Vector3::new(rail_x, rail_y, 0.0))?;
+            fill_visual.Shapes()?.Append(&fill_shape)?;
+            layers.InsertAtTop(&fill_visual)?;
+            self.music_progress_geom = Some(fill_geom);
+            self.music_progress_visual = Some(fill_visual);
+            self.music_progress_rail = (rail_x, rail_y, rail_w, rail_h);
+        }
 
         // Bottom centered Apple transport controls — clean icon-only glyphs (no circle backdrop)
         let btn_size = self.px(38.0);
-        let btn_y = h - self.px(12.0) - btn_size;
+        let btn_y = h - self.px(18.0) - btn_size;
         let gap = self.px(24.0);
         let total_ctrl_w = btn_size * 3.0 + gap * 2.0;
         let start_x = ((w - total_ctrl_w) / 2.0).round();
@@ -2309,12 +2556,12 @@ impl DynamicIsland {
         let scale = self.scale;
 
         let badge = self.px(40.0);
-        add_rounded_shape(&c, &layers, self.px(18.0), self.px(18.0), badge, badge, self.px(13.0), SKY, None)?;
-        self.draw_fluent_glyph(gfx, &layers, '\u{E8BD}', self.px(18.0), self.px(18.0), badge, Ink::Dark)?;
+        add_rounded_shape(&c, &layers, self.px(24.0), self.px(22.0), badge, badge, badge / 2.0, SKY, None)?;
+        self.draw_fluent_glyph(gfx, &layers, '\u{E8BD}', self.px(24.0), self.px(22.0), badge, Ink::Dark)?;
 
-        let tx = self.px(70.0);
+        let tx = self.px(76.0);
         let code_lbl = gfx.ui_text_brush(&sms.code, scale, 24.0, Weight::Bold, Ink::Light, None)?;
-        self.place_label(&layers, &code_lbl, tx, self.px(13.0), 1.0)?;
+        self.place_label(&layers, &code_lbl, tx, self.px(17.0), 1.0)?;
         self._labels.push(code_lbl);
 
         let sub = if sms.preview.is_empty() {
@@ -2322,17 +2569,17 @@ impl DynamicIsland {
         } else {
             format!("{} · {}", sms.sender, sms.preview)
         };
-        let sub_lbl = gfx.text_brush_fitted(&sub, scale, CAPTION, false, Ink::Light, w - tx - self.px(18.0))?;
-        self.place_label(&layers, &sub_lbl, tx, self.px(45.0), 0.68)?;
+        let sub_lbl = gfx.text_brush_fitted(&sub, scale, CAPTION, false, Ink::Light, w - tx - self.px(24.0))?;
+        self.place_label(&layers, &sub_lbl, tx, self.px(49.0), 0.68)?;
         self._labels.push(sub_lbl);
 
         let btn_h = self.px(32.0);
-        let btn_y = h - self.px(18.0) - btn_h;
+        let btn_y = h - self.px(22.0) - btn_h;
         let next_x = self.add_action_pill(
             gfx,
             &layers,
             pad,
-            self.px(18.0),
+            self.px(24.0),
             btn_y,
             btn_h,
             if sms.copied { "已复制到剪贴板" } else { "复制验证码" },
@@ -2450,7 +2697,7 @@ impl DynamicIsland {
             ToastKind::Lock => (rgba(255, 159, 10, 52), AMBER, Some(symbol::LOCK_W)),
             ToastKind::Sms | ToastKind::Call | ToastKind::Info => (rgba(56, 189, 248, 48), SKY, None),
         };
-        add_rounded_shape(&c, layers, x, y, side, side, side * 0.36, bg, None)?;
+        add_rounded_shape(&c, layers, x, y, side, side, side / 2.0, bg, None)?;
         if let Some(bytes) = sym {
             let inset = (side * 0.22).round();
             let icon_side = (side - inset * 2.0).max(10.0);
@@ -2540,8 +2787,9 @@ impl DynamicIsland {
         Ok(x + w)
     }
 
-    /// Draws the monochrome pure-white official brand mark for each AI tool
-    /// directly onto the opaque black Dynamic Island (no boxy app-icon plates).
+    /// Draws each AI tool's crisp monochrome brand mark centered inside a
+    /// unified circular medallion so every Dynamic Island left icon hugs the
+    /// pill's semicircular end concentrically.
     fn draw_agent_icon(
         &mut self,
         gfx: &Gfx,
@@ -2551,6 +2799,18 @@ impl DynamicIsland {
         y: f32,
         side: f32,
     ) -> Result<()> {
+        let (r, g, b) = tool.accent_rgb();
+        add_rounded_shape(
+            &self.compositor,
+            layers,
+            x,
+            y,
+            side,
+            side,
+            side / 2.0,
+            rgba(r, g, b, 52),
+            Some(rgba(r, g, b, 130)),
+        )?;
         let sym = match tool {
             AgentTool::ClaudeCode => symbol::AI_CLAUDE_W,
             AgentTool::Codex => symbol::AI_CODEX_W,
@@ -2559,7 +2819,7 @@ impl DynamicIsland {
             AgentTool::WorkBuddy => symbol::AI_WORKBUDDY_W,
             AgentTool::Custom(_) => symbol::AI_ANTIGRAVITY_W,
         };
-        let glyph_size = (side * 0.92).round().max(16.0) as u32;
+        let glyph_size = (side * 0.64).round().max(12.0) as u32;
         let brush = gfx.symbol_brush(sym, glyph_size)?;
         self.place_label(
             layers,
@@ -2774,6 +3034,31 @@ impl DynamicIsland {
                 trigger_cancel_lock();
                 self.lock_countdown = None;
                 if self.expanded == Some(SlotKind::LockCountdown) {
+                    self.expanded = None;
+                }
+                self.on_state_changed(gfx, false)?;
+            }
+            HitAction::ApproveAgent | HitAction::RejectAgent => {
+                let approved = action == HitAction::ApproveAgent;
+                if let Some(req) = self.approval.take() {
+                    let reply = ApprovalReply {
+                        id: req.id,
+                        approved,
+                        reason: if approved {
+                            "user_approved".to_owned()
+                        } else {
+                            "user_rejected".to_owned()
+                        },
+                    };
+                    std::thread::spawn(move || {
+                        let _ = send_approval_reply(&reply);
+                    });
+                    self.rim_accent = if approved { EMERALD } else { CRIMSON };
+                    if !self.lite() {
+                        self.rim_glow = 1.0;
+                    }
+                }
+                if self.expanded == Some(SlotKind::Approval) {
                     self.expanded = None;
                 }
                 self.on_state_changed(gfx, false)?;

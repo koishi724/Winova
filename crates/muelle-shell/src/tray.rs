@@ -138,6 +138,32 @@ fn v4_event(event: u32) -> u32 {
     }
 }
 
+/// The callback messages `(event, v4_packing)` to post for a UI click `event`
+/// on an icon negotiated at `version`.
+///
+/// For v4 right-clicks Explorer sends three packed messages in order —
+/// `WM_RBUTTONDOWN` → `WM_RBUTTONUP` → `WM_CONTEXTMENU`. Qt 5 (e.g. MuMu
+/// emulator) emits `QSystemTrayIcon::activated(Context)` from its
+/// `WM_RBUTTONUP` handler and only uses `WM_CONTEXTMENU` for `QMenu::popup`,
+/// so sending only `WM_CONTEXTMENU` left Qt 5 custom context menus deaf.
+/// Left clicks keep the single `NIN_SELECT` mapping to avoid double-activating
+/// v4 clients on a synthesised down+up+select burst.
+#[must_use]
+fn callback_sequence(version: u32, event: u32) -> Vec<(u32, bool)> {
+    if version != 4 {
+        return vec![(press_of(event), false), (event, false)];
+    }
+    if event == WM_RBUTTONUP {
+        vec![
+            (WM_RBUTTONDOWN, true),
+            (WM_RBUTTONUP, true),
+            (WM_CONTEXTMENU, true),
+        ]
+    } else {
+        vec![(v4_event(event), true)]
+    }
+}
+
 const NIF_ICON: u32 = 0x02;
 const NIF_MESSAGE: u32 = 0x01;
 const NIF_TIP: u32 = 0x04;
@@ -683,15 +709,17 @@ impl TrayHost {
 
         // One message to the owner, in one of the two packings. Which events
         // and which packing to use is decided by the caller.
-        let post = |event: u32, v4: bool| {
+        let post = |raw_event: u32, v4: bool| {
             let (wparam, lparam) = if v4 {
                 // MAKELPARAM(event, id): event low, id high.
-                // MAKELPARAM(x, y): the anchor a menu is positioned from.
-                let packed_event = u32::from(v4_event(event) as u16) | ((icon.id & 0xFFFF) << 16);
+                // `raw_event` is already the exact message for this packet —
+                // do NOT pass it through `v4_event` again, which used to turn
+                // `WM_RBUTTONDOWN`/`WM_RBUTTONUP` into `WM_CONTEXTMENU`.
+                let packed_event = u32::from(raw_event as u16) | ((icon.id & 0xFFFF) << 16);
                 let packed_point = (point.x as u32 & 0xFFFF) | ((point.y as u32 & 0xFFFF) << 16);
                 (WPARAM(packed_point as usize), LPARAM(packed_event as isize))
             } else {
-                (WPARAM(icon.id as usize), LPARAM(event as isize))
+                (WPARAM(icon.id as usize), LPARAM(raw_event as isize))
             };
             // SAFETY: posts to the owning application's window, which the
             // protocol requires; no synthetic input is generated.
@@ -701,7 +729,7 @@ impl TrayHost {
                 version,
                 icon.id,
                 v4,
-                event,
+                raw_event,
                 icon.callback,
                 wparam.0,
                 lparam.0,
@@ -711,19 +739,12 @@ impl TrayHost {
             );
         };
 
-        match version {
-            // A v4 client only understands the new pair: the legacy messages
-            // would be read as a cursor position and an icon id of 0.
-            4 => post(v4_event(event), true),
-            // v3 and unversioned icons take the legacy packing, with both the
-            // press and the release. Explorer sends the whole sequence and each
-            // client answers the one event it knows; playing only the release
-            // is what left every Electron tray icon (QQ, WorkBuddy) dead while
-            // Steam kept working.
-            _ => {
-                post(press_of(event), false);
-                post(event, false);
-            }
+        // A v4 client only understands v4 packing: legacy messages would be
+        // read as a cursor position and an icon id of 0. v3 / unversioned
+        // icons take legacy packing with both press and release, which is
+        // what keeps Electron icons (QQ, WorkBuddy) answering clicks.
+        for (raw_event, v4) in callback_sequence(version, event) {
+            post(raw_event, v4);
         }
     }
 }
@@ -1545,6 +1566,31 @@ mod tests {
         assert_eq!(v4_event(WM_RBUTTONUP), WM_CONTEXTMENU);
         // Anything else (middle click, keyboard) passes through unchanged.
         assert_eq!(v4_event(0x0207), 0x0207);
+    }
+
+    #[test]
+    fn v4_right_click_sequence_matches_explorer() {
+        // Explorer's v4 right-click sequence: down → up → context menu, each
+        // packed with the raw event in LOWORD(lParam) and id in HIWORD(lParam).
+        let sequence = callback_sequence(4, WM_RBUTTONUP);
+        let events: Vec<u32> = sequence.iter().map(|(event, _)| *event).collect();
+        assert_eq!(events, vec![WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]);
+        assert!(sequence.iter().all(|(_, v4)| *v4), "every v4 packet uses v4 packing");
+
+        let id = 0x1234u32;
+        for (raw_event, _) in &sequence {
+            let lparam = u32::from(*raw_event as u16) | ((id & 0xFFFF) << 16);
+            assert_eq!((lparam >> 16) as u16 as u32, id, "HIWORD(lParam) == icon.id");
+            assert_eq!((lparam & 0xFFFF), *raw_event as u16 as u32, "LOWORD(lParam) == raw event");
+        }
+
+        // Left clicks stay a single NIN_SELECT (no double-activation burst),
+        // and v3 / unversioned keep legacy press + release.
+        assert_eq!(callback_sequence(4, WM_LBUTTONUP), vec![(NIN_SELECT, true)]);
+        assert_eq!(
+            callback_sequence(0, WM_RBUTTONUP),
+            vec![(WM_RBUTTONDOWN, false), (WM_RBUTTONUP, false)]
+        );
     }
 
     #[test]

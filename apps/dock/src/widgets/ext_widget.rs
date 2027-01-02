@@ -44,6 +44,10 @@ impl ExtWidget {
         &self.widget_id
     }
 
+    pub fn label(&self) -> &str {
+        &self.display_name
+    }
+
     pub fn tick(&mut self) -> bool {
         let ver = self.host.frame_version();
         let state = self.host.state();

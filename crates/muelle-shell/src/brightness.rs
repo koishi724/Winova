@@ -1,24 +1,32 @@
-//! The built-in panel's brightness, through the display driver's own IOCTLs.
+//! Display brightness: laptop `\\.\LCD` IOCTLs first, then external-monitor DDC/CI.
 //!
 //! The control centre shows a display slider only where one can actually be
-//! driven. Two ways to ask are wrong here and deliberately not used:
+//! driven. Order of preference:
 //!
-//! - `WmiMonitorBrightness` answers for the built-in panel and gives a current
-//!   value, but it costs a COM and WMI connection (tens of milliseconds on the
-//!   machines we tried) and the write side has to go through
-//!   `WmiMonitorBrightnessMethods` anyway.
-//! - DDC/CI reaches external monitors, but `GetPhysicalMonitors` on a second
-//!   panel is where the brand differences start, and several of them simply
-//!   refuse the write. A slider that works on some screens and stalls 200 ms on
-//!   the others is worse than no slider.
+//! 1. `Backend::Lcd`: `\\.\LCD` console panel handle (`<1ms` per IOCTL), with
+//!    the firmware's own brightness level table snapped via [`Levels`].
+//! 2. `Backend::DdcCi`: standard `dxva2.dll` VESA DDC/CI (`GetMonitorBrightness`
+//!    / `SetMonitorBrightness`) on the primary monitor's first physical display.
+//!    Monitors that do not support DDC/CI return `FALSE` (or `max <= min`) on
+//!    `GetMonitorBrightness`, so `open()` immediately destroys the physical
+//!    monitor handles and returns `None` — the slider simply hides itself.
 //!
-//! `\\.\LCD` is the console-session name the display class driver answers on.
-//! It is synchronously open and the three IOCTLs below return in well under a
-//! millisecond, which is what a slider being dragged needs.
+//! DDC/CI writes cost 30–80ms on real hardware, so `set()` never touches the bus
+//! on the UI thread: it records the latest requested percent (`<1µs`) and wakes a
+//! dedicated writer thread that coalesces rapid slider drags over a 35ms window
+//! before issuing one `SetMonitorBrightness` call.
+
+use std::sync::{
+    Arc, Condvar, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, HANDLE},
+        Foundation::{CloseHandle, HANDLE, POINT},
+        Graphics::Gdi::HMONITOR,
         Storage::FileSystem::{
             CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
             FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -34,6 +42,69 @@ const IOCTL_VIDEO_QUERY_SUPPORTED_BRIGHTNESS: u32 = 0x0023_0494;
 const IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS: u32 = 0x0023_0498;
 /// `CTL_CODE(FILE_DEVICE_VIDEO, 0x127, METHOD_BUFFERED, FILE_ANY_ACCESS)`
 const IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS: u32 = 0x0023_049C;
+
+const MONITOR_DEFAULTTOPRIMARY: u32 = 1;
+/// Drag-coalescing window for DDC/CI writes.
+const DDC_COALESCE: Duration = Duration::from_millis(35);
+
+// Raw dxva2 C ABI declarations so we do not depend on the `Win32_Devices_Display`
+// feature flag (which is shared across crates). Layout matches `PHYSICAL_MONITOR`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PhysicalMonitor {
+    h_physical: HANDLE,
+    description: [u16; 128],
+}
+
+impl Default for PhysicalMonitor {
+    fn default() -> Self {
+        // SAFETY: Plain C POD struct; all-zero is a valid default handle value.
+        Self {
+            h_physical: HANDLE::default(),
+            description: [0u16; 128],
+        }
+    }
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn MonitorFromPoint(pt: POINT, dwflags: u32) -> HMONITOR;
+}
+
+#[link(name = "dxva2")]
+unsafe extern "system" {
+    fn GetNumberOfPhysicalMonitorsFromHMONITOR(hmonitor: HMONITOR, count: *mut u32) -> i32;
+    fn GetPhysicalMonitorsFromHMONITOR(
+        hmonitor: HMONITOR,
+        count: u32,
+        monitors: *mut PhysicalMonitor,
+    ) -> i32;
+    fn DestroyPhysicalMonitors(count: u32, monitors: *const PhysicalMonitor) -> i32;
+    fn GetMonitorBrightness(hmon: HANDLE, min: *mut u32, cur: *mut u32, max: *mut u32) -> i32;
+    fn SetMonitorBrightness(hmon: HANDLE, brightness: u32) -> i32;
+}
+
+/// Converts a monitor's native `[min..=max]` brightness into `0..=100`.
+#[must_use]
+pub(crate) fn ddc_to_percent(min: u32, cur: u32, max: u32) -> Option<u8> {
+    if max <= min {
+        return None;
+    }
+    let cur = cur.clamp(min, max);
+    let pct = ((u64::from(cur - min) * 100 + u64::from(max - min) / 2) / u64::from(max - min)) as u8;
+    Some(pct.min(100))
+}
+
+/// Converts `0..=100` percent back to the monitor's `[min..=max]` range.
+#[must_use]
+pub(crate) fn percent_to_ddc(min: u32, percent: u8, max: u32) -> u32 {
+    if max <= min {
+        return min;
+    }
+    let pct = u64::from(percent.min(100));
+    let span = u64::from(max - min);
+    min + ((pct * span + 50) / 100) as u32
+}
 
 /// The brightness levels the panel's firmware offers, in the order it lists
 /// them. Almost every laptop answers `0..=100`; a few step in twenties.
@@ -61,27 +132,43 @@ impl Levels {
     }
 }
 
-/// An open handle to the panel, when there is one that accepts brightness
-/// writes.
+enum Backend {
+    Lcd {
+        handle: HANDLE,
+        levels: Levels,
+    },
+    DdcCi {
+        min: u32,
+        max: u32,
+        shared: Arc<(Mutex<Option<u8>>, Condvar)>,
+        stop: Arc<AtomicBool>,
+        worker: Option<JoinHandle<()>>,
+        monitors: Vec<PhysicalMonitor>,
+    },
+}
+
+/// An open handle to a controllable display (built-in LCD or DDC/CI monitor).
 pub struct Display {
-    handle: HANDLE,
-    levels: Levels,
+    backend: Backend,
     percent: u8,
 }
 
-// SAFETY: the handle is owned by this value, is never shared, and is only used
-// from the thread that opened it (the shell's UI thread). `Send` is not
-// claimed, so it cannot travel to another thread by accident.
+// SAFETY: LCD handle is used only from the UI thread; the DDC/CI bus handle is
+// exclusively owned and driven by the dedicated writer thread.
+unsafe impl Send for Display {}
+
 impl Display {
-    /// Opens the panel and reads what it supports.
+    /// Opens the built-in panel first, falling back to external DDC/CI.
     ///
-    /// `None` is the whole test: desktops, external-only screens, virtual
-    /// machines and sessions without a console panel all land here, and the
-    /// control centre then builds no display slider at all.
+    /// `None` means neither mechanism is supported (e.g. a desktop monitor
+    /// without DDC/CI or virtual machine), so no brightness slider is shown.
     #[must_use]
     pub fn open() -> Option<Self> {
-        // SAFETY: A device path owned by the display class driver; the handle is
-        // closed in `Drop`.
+        Self::open_lcd().or_else(Self::open_ddc_ci)
+    }
+
+    fn open_lcd() -> Option<Self> {
+        // SAFETY: Device path owned by the display class driver; closed in `Drop`.
         let handle = unsafe {
             CreateFileW(
                 w!(r"\\.\LCD"),
@@ -104,10 +191,67 @@ impl Display {
         };
         let percent = query_percent(handle).unwrap_or_else(|| levels.snap(60));
         Some(Self {
-            handle,
-            levels,
+            backend: Backend::Lcd { handle, levels },
             percent,
         })
+    }
+
+    fn open_ddc_ci() -> Option<Self> {
+        // SAFETY: Read-only Win32 monitor enumeration and brightness query.
+        unsafe {
+            let hmonitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+            if hmonitor.0.is_null() {
+                return None;
+            }
+            let mut count = 0u32;
+            if GetNumberOfPhysicalMonitorsFromHMONITOR(hmonitor, &mut count) == 0 || count == 0 {
+                return None;
+            }
+            let mut monitors = vec![PhysicalMonitor::default(); count as usize];
+            if GetPhysicalMonitorsFromHMONITOR(hmonitor, count, monitors.as_mut_ptr()) == 0 {
+                return None;
+            }
+            let first = monitors[0].h_physical;
+            let (mut min, mut cur, mut max) = (0u32, 0u32, 0u32);
+            let ok = GetMonitorBrightness(first, &mut min, &mut cur, &mut max);
+            if ok == 0 || max <= min {
+                // Monitor does not support DDC/CI brightness: clean up immediately.
+                let _ = DestroyPhysicalMonitors(count, monitors.as_ptr());
+                return None;
+            }
+            let percent = ddc_to_percent(min, cur, max).unwrap_or(50);
+
+            let shared = Arc::new((Mutex::new(None), Condvar::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let worker = {
+                let shared = Arc::clone(&shared);
+                let stop = Arc::clone(&stop);
+                // Pass raw handle value across threads (`HANDLE` is a plain pointer).
+                let h_raw = first.0 as usize;
+                thread::Builder::new()
+                    .name("winova-ddc-brightness".to_owned())
+                    .spawn(move || {
+                        let hmon = HANDLE(h_raw as *mut core::ffi::c_void);
+                        ddc_writer_loop(hmon, min, max, &shared, &stop);
+                    })
+                    .ok()
+            };
+            let Some(worker) = worker else {
+                let _ = DestroyPhysicalMonitors(count, monitors.as_ptr());
+                return None;
+            };
+            Some(Self {
+                backend: Backend::DdcCi {
+                    min,
+                    max,
+                    shared,
+                    stop,
+                    worker: Some(worker),
+                    monitors,
+                },
+                percent,
+            })
+        }
     }
 
     #[must_use]
@@ -115,47 +259,140 @@ impl Display {
         self.percent
     }
 
-    /// Writes the nearest level the panel supports. Returns the level it
-    /// ended up at.
+    /// Writes brightness (or queues the latest value for DDC/CI). Returns the
+    /// level the display ended up at / was last told to reach.
     pub fn set(&mut self, percent: u8) -> u8 {
-        let level = self.levels.snap(percent);
-        // `DISPLAY_BRIGHTNESS`: policy 1 means the one value applies to both
-        // AC and battery, which is what a laptop does when you drag the
-        // Windows slider.
-        let request = [1u8, level, level];
-        let mut returned = 0u32;
-        // SAFETY: The handle was opened for write access, the input buffer is
-        // a plain byte array that outlives the call.
-        let ok = unsafe {
-            DeviceIoControl(
-                self.handle,
-                IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS,
-                Some(request.as_ptr().cast()),
-                request.len() as u32,
-                None,
-                0,
-                Some(&raw mut returned),
-                None,
-            )
+        match &mut self.backend {
+            Backend::Lcd { handle, levels } => {
+                let level = levels.snap(percent);
+                let request = [1u8, level, level];
+                let mut returned = 0u32;
+                // SAFETY: Valid write handle and 3-byte stack buffer.
+                let ok = unsafe {
+                    DeviceIoControl(
+                        *handle,
+                        IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS,
+                        Some(request.as_ptr().cast()),
+                        request.len() as u32,
+                        None,
+                        0,
+                        Some(&raw mut returned),
+                        None,
+                    )
+                }
+                .is_ok();
+                if ok {
+                    self.percent = level;
+                }
+                self.percent
+            }
+            Backend::DdcCi {
+                shared, min, max, ..
+            } => {
+                // Coarse-validate using range mapping so extreme values stay in range.
+                let level = ddc_to_percent(*min, percent_to_ddc(*min, percent.min(100), *max), *max)
+                    .unwrap_or(percent.min(100));
+                self.percent = level;
+                let (lock, cv) = (&shared.0, &shared.1);
+                if let Ok(mut slot) = lock.lock() {
+                    *slot = Some(level);
+                    cv.notify_one();
+                }
+                self.percent
+            }
         }
-        .is_ok();
-        if ok {
-            self.percent = level;
+    }
+}
+
+fn ddc_writer_loop(
+    hmon: HANDLE,
+    min: u32,
+    max: u32,
+    shared: &Arc<(Mutex<Option<u8>>, Condvar)>,
+    stop: &Arc<AtomicBool>,
+) {
+    let (lock, cv) = (&shared.0, &shared.1);
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return;
         }
-        self.percent
+        // Wait for first value in the burst.
+        let mut pending = match lock.lock() {
+            Ok(mut guard) => loop {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                if let Some(p) = guard.take() {
+                    break p;
+                }
+                guard = match cv.wait(guard) {
+                    Ok(g) => g,
+                    Err(e) => e.into_inner(),
+                };
+            },
+            Err(e) => e.into_inner().take().unwrap_or(50),
+        };
+        // 35ms coalescing window: absorb further slider positions and only keep latest.
+        let deadline = std::time::Instant::now() + DDC_COALESCE;
+        loop {
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            if let Ok(mut guard) = lock.lock() {
+                if let Some(newer) = guard.take() {
+                    pending = newer;
+                    continue;
+                }
+            }
+            let remain = deadline.saturating_duration_since(std::time::Instant::now());
+            if let Ok(guard) = lock.lock()
+                && let Ok((mut g, _)) = cv.wait_timeout(guard, remain)
+                && let Some(newer) = g.take()
+            {
+                pending = newer;
+            }
+        }
+        // SAFETY: Monitor handle owned by `Display`; serialised on this one thread.
+        unsafe {
+            let _ = SetMonitorBrightness(hmon, percent_to_ddc(min, pending, max));
+        }
     }
 }
 
 impl Drop for Display {
     fn drop(&mut self) {
-        // SAFETY: This handle is owned by `self` and is closed once.
-        let _ = unsafe { CloseHandle(self.handle) };
+        match &mut self.backend {
+            Backend::Lcd { handle, .. } => {
+                // SAFETY: This handle is owned by `self` and is closed once.
+                let _ = unsafe { CloseHandle(*handle) };
+            }
+            Backend::DdcCi {
+                stop,
+                worker,
+                monitors,
+                shared,
+                ..
+            } => {
+                stop.store(true, Ordering::Release);
+                shared.1.notify_all();
+                if let Some(h) = worker.take() {
+                    let _ = h.join();
+                }
+                // Worker has joined, so nobody touches the bus handles anymore.
+                // SAFETY: Array allocated by `GetPhysicalMonitorsFromHMONITOR`.
+                unsafe {
+                    let _ = DestroyPhysicalMonitors(monitors.len() as u32, monitors.as_ptr());
+                }
+            }
+        }
     }
 }
 
 fn query_levels(handle: HANDLE) -> Option<Levels> {
-    // The driver writes one byte per supported level; 256 is more than the
-    // largest list we have seen (101).
     let mut buffer = [0u8; 256];
     let mut returned = 0u32;
     // SAFETY: Output buffer is a plain byte array that outlives the call.
@@ -186,8 +423,7 @@ fn query_levels(handle: HANDLE) -> Option<Levels> {
 fn query_percent(handle: HANDLE) -> Option<u8> {
     let mut returned = [0u8; 3];
     let mut written = 0u32;
-    // SAFETY: Output buffer is three bytes (`DISPLAY_BRIGHTNESS`), as the IOCTL
-    // documents.
+    // SAFETY: Output buffer is three bytes (`DISPLAY_BRIGHTNESS`).
     unsafe {
         DeviceIoControl(
             handle,
@@ -204,8 +440,6 @@ fn query_percent(handle: HANDLE) -> Option<u8> {
     if written < 3 {
         return None;
     }
-    // `ucACBrightness`; the console session is normally on AC, and the policy
-    // byte collapses both when they differ.
     Some(returned[1].min(100))
 }
 
@@ -230,5 +464,25 @@ mod tests {
         let levels = Levels { steps: vec![10, 90] };
         assert_eq!(levels.snap(60), 90);
         assert_eq!(levels.snap(0), 10);
+    }
+
+    #[test]
+    fn ddc_range_mapping_and_invalid_monitor_rejection() {
+        // Monitors reporting max <= min are treated as unsupported (None).
+        assert_eq!(ddc_to_percent(10, 20, 10), None);
+        assert_eq!(ddc_to_percent(10, 20, 5), None);
+
+        assert_eq!(ddc_to_percent(0, 0, 100), Some(0));
+        assert_eq!(ddc_to_percent(0, 100, 100), Some(100));
+        assert_eq!(ddc_to_percent(0, 40, 100), Some(40));
+        // Offset range (e.g. 20..80).
+        assert_eq!(ddc_to_percent(20, 20, 80), Some(0));
+        assert_eq!(ddc_to_percent(20, 80, 80), Some(100));
+        assert_eq!(ddc_to_percent(20, 50, 80), Some(50));
+
+        assert_eq!(percent_to_ddc(20, 0, 80), 20);
+        assert_eq!(percent_to_ddc(20, 100, 80), 80);
+        assert_eq!(percent_to_ddc(20, 50, 80), 50);
+        assert_eq!(percent_to_ddc(20, 200, 80), 80);
     }
 }

@@ -10,14 +10,29 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, OnceLock},
+    fs::File,
+    os::windows::io::{AsRawHandle, FromRawHandle, RawHandle},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+        mpsc::channel,
+    },
     thread,
+    time::Duration,
 };
 
 use serde_json::json;
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        Storage::FileSystem::{
+            CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE,
+            FILE_NOTIFY_CHANGE_CREATION, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
+            FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            OPEN_EXISTING, ReadDirectoryChangesW,
+        },
+        System::IO::CancelIoEx,
         System::LibraryLoader::GetModuleHandleW,
         UI::Input::KeyboardAndMouse::{
             HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
@@ -59,6 +74,12 @@ struct RuntimeState {
     exts: Vec<InstalledExtension>,
     hotkeys: Vec<HotkeyBinding>,
     hotkey_hwnd: isize,
+    watchers: HashMap<String, WatchHandle>,
+}
+
+struct WatchHandle {
+    stop: Arc<AtomicBool>,
+    dir: PathBuf,
 }
 
 impl Default for RuntimeState {
@@ -70,6 +91,7 @@ impl Default for RuntimeState {
             exts: Vec::new(),
             hotkeys: Vec::new(),
             hotkey_hwnd: 0,
+            watchers: HashMap::new(),
         }
     }
 }
@@ -98,7 +120,12 @@ pub fn sync(enabled: bool, dark: bool) {
             hotkey_hwnd = guard.hotkey_hwnd;
         } else {
             guard.enabled = true;
-            let installed = winova_ext::registry::list(env!("CARGO_PKG_VERSION"));
+            // Skip extensions explicitly disabled in `extensions-state.json`.
+            let installed: Vec<InstalledExtension> =
+                winova_ext::registry::list(env!("CARGO_PKG_VERSION"))
+                    .into_iter()
+                    .filter(|ext| winova_ext::registry::is_enabled(&ext.manifest.id))
+                    .collect();
             let mut next_hosts = HashMap::new();
             let mut next_hotkeys = Vec::new();
             for ext in &installed {
@@ -133,6 +160,9 @@ pub fn sync(enabled: bool, dark: bool) {
     for h in old_hosts {
         h.shutdown();
     }
+    if let Ok(mut guard) = state().lock() {
+        sync_dev_watchers(&mut guard);
+    }
     if hotkey_hwnd != 0 {
         // SAFETY: Message-only window owned by our hotkey thread.
         unsafe {
@@ -165,6 +195,200 @@ pub fn stop_all() {
 
 pub fn host_for(ext_id: &str) -> Option<Arc<ExtensionHost>> {
     state().lock().ok()?.hosts.get(ext_id).cloned()
+}
+
+/// Gracefully restarts only extension `id` and refreshes widget rendering.
+/// Also used by the `dev_watch` hot-reload directory monitor.
+pub fn reload_extension(id: &str) {
+    if !winova_ext::registry::is_enabled(id) {
+        let old = state().lock().ok().and_then(|mut g| {
+            g.exts.retain(|e| e.manifest.id != id);
+            g.hotkeys.retain(|h| h.ext_id != id);
+            g.hosts.remove(id)
+        });
+        if let Some(host) = old {
+            host.shutdown();
+        }
+        crate::widgets::refresh_all();
+        return;
+    }
+
+    let existing = state().lock().ok().and_then(|g| g.hosts.get(id).cloned());
+    if let Some(host) = existing {
+        // In-place restart preserves the `Arc<ExtensionHost>` cached by widgets.
+        let h = Arc::clone(&host);
+        thread::spawn(move || {
+            h.restart();
+            crate::widgets::refresh_all();
+        });
+        return;
+    }
+
+    // Not currently hosted (e.g. just enabled): spawn if global runtime is on.
+    let enabled_dark = state().lock().ok().map(|g| (g.enabled, g.dark));
+    if let Some((true, dark)) = enabled_dark
+        && let Some(ext) = winova_ext::registry::list(env!("CARGO_PKG_VERSION"))
+            .into_iter()
+            .find(|e| e.manifest.id == id)
+    {
+        let host = Arc::new(ExtensionHost::spawn(ext.clone(), 1.0, dark));
+        if let Ok(mut g) = state().lock() {
+            if !g.exts.iter().any(|e| e.manifest.id == id) {
+                g.exts.push(ext);
+            }
+            g.hosts.insert(id.to_owned(), host);
+        }
+        crate::widgets::refresh_all();
+    }
+    if let Ok(mut g) = state().lock() {
+        sync_dev_watchers(&mut g);
+    }
+}
+
+/// Starts/stops per-extension `ReadDirectoryChangesW` monitors matching the
+/// `registry::is_dev_watch` set among running hosts.
+fn sync_dev_watchers(guard: &mut RuntimeState) {
+    let mut wanted: HashMap<String, PathBuf> = HashMap::new();
+    if guard.enabled {
+        for ext in &guard.exts {
+            if winova_ext::registry::is_dev_watch(&ext.manifest.id) {
+                let dir = ext.root_dir.clone();
+                wanted.insert(ext.manifest.id.clone(), dir);
+            }
+        }
+    }
+
+    guard.watchers.retain(|id, w| {
+        let keep = wanted.get(id).is_some_and(|dir| *dir == w.dir)
+            && winova_ext::registry::is_dev_watch(id);
+        if !keep {
+            w.stop.store(true, Ordering::Release);
+        }
+        keep
+    });
+
+    for (id, dir) in wanted {
+        if guard.watchers.contains_key(&id) {
+            continue;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let handle = WatchHandle {
+            stop: Arc::clone(&stop),
+            dir: dir.clone(),
+        };
+        guard.watchers.insert(id.clone(), handle);
+        thread::Builder::new()
+            .name(format!("winova-ext-watch-{id}"))
+            .spawn(move || dev_watch_loop(&id, &dir, &stop))
+            .ok();
+    }
+}
+
+fn notify_filter() -> FILE_NOTIFY_CHANGE {
+    FILE_NOTIFY_CHANGE_FILE_NAME
+        | FILE_NOTIFY_CHANGE_DIR_NAME
+        | FILE_NOTIFY_CHANGE_LAST_WRITE
+        | FILE_NOTIFY_CHANGE_CREATION
+}
+
+fn open_watch_dir(dir: &Path) -> Option<File> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let h = unsafe {
+        CreateFileW(
+            windows::core::PCWSTR(wide.as_ptr()),
+            FILE_LIST_DIRECTORY.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+    }
+    .ok()?;
+    // SAFETY: Ownership transfers to `File` (closes handle on drop).
+    Some(unsafe { File::from_raw_handle(h.0 as RawHandle) })
+}
+
+/// Zero-polling directory watcher: a pump thread blocks inside
+/// `ReadDirectoryChangesW`, and the coordinator waits on the channel with an
+/// 800ms debounce timer. Idle CPU usage is 0%, and disabling `dev_watch` exits
+/// within 800ms even with no further file changes.
+fn dev_watch_loop(id: &str, dir: &Path, stop: &Arc<AtomicBool>) {
+    let Some(root_file) = open_watch_dir(dir) else {
+        crate::trace::line(format_args!("ext-watch: cannot open directory {dir:?}"));
+        return;
+    };
+    let Ok(pump_file) = root_file.try_clone() else {
+        return;
+    };
+    let (tx, rx) = channel::<()>();
+    let pump_stop = Arc::clone(stop);
+    thread::spawn(move || {
+        // Own a duplicated handle for the lifetime of blocking directory reads.
+        let raw = pump_file.as_raw_handle();
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            if pump_stop.load(Ordering::Acquire) {
+                break;
+            }
+            let mut bytes = 0u32;
+            let ok = unsafe {
+                ReadDirectoryChangesW(
+                    windows::Win32::Foundation::HANDLE(raw as *mut core::ffi::c_void),
+                    buf.as_mut_ptr().cast(),
+                    buf.len() as u32,
+                    false,
+                    notify_filter(),
+                    Some(&raw mut bytes),
+                    None,
+                    None,
+                )
+            }
+            .is_ok();
+            if !ok || tx.send(()).is_err() {
+                break;
+            }
+        }
+    });
+
+    const DEBOUNCE: Duration = Duration::from_millis(800);
+    loop {
+        if stop.load(Ordering::Acquire) || !winova_ext::registry::is_dev_watch(id) {
+            break;
+        }
+        // Wait for first change; timeout with no events = nothing to do.
+        match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(()) => {
+                // Debounce: drain until quiet for 800ms.
+                loop {
+                    if stop.load(Ordering::Acquire) {
+                        return;
+                    }
+                    match rx.recv_timeout(DEBOUNCE) {
+                        Ok(()) => continue,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+                if !winova_ext::registry::is_dev_watch(id) || stop.load(Ordering::Acquire) {
+                    break;
+                }
+                crate::trace::line(format_args!("ext-watch: hot reload {id}"));
+                reload_extension(id);
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    // Cancel any in-flight blocking ReadDirectoryChangesW so pump thread exits now.
+    unsafe {
+        let _ = CancelIoEx(
+            windows::Win32::Foundation::HANDLE(root_file.as_raw_handle() as *mut core::ffi::c_void),
+            None,
+        );
+    }
 }
 
 pub fn installed_extensions() -> Vec<InstalledExtension> {

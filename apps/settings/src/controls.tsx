@@ -1,57 +1,72 @@
-import type { CSSProperties, ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
+import { ChevronIcon } from "./icons";
 
-interface GroupProps {
-  title: string;
+interface SectionGroupProps {
+  title?: string;
   children: ReactNode;
 }
 
-/** One column of the settings board. */
-export function Group({ title, children }: GroupProps) {
+/** Clean bordered card group matching the reference layout. */
+export function CardGroup({ title, children }: SectionGroupProps) {
   return (
-    <section className="group" aria-label={title}>
-      <h2 className="group-title">{title}</h2>
-      <div className="group-rule" />
-      {children}
+    <section className="s-group" aria-label={title}>
+      {title ? <h3 className="s-group-title">{title}</h3> : null}
+      <div className="s-card">{children}</div>
     </section>
   );
 }
 
-interface FieldProps {
+interface RowProps {
   label: string;
   hint?: string;
-  /** A switch or button that sits on the same line as its label. */
-  inline?: boolean;
   children: ReactNode;
+  stack?: boolean;
 }
 
-export function Field({ label, hint, inline, children }: FieldProps) {
+export function Row({ label, hint, children, stack }: RowProps) {
   return (
-    <div className={inline ? "field is-inline" : "field"}>
-      <div className="field-text">
-        <span className="field-label">{label}</span>
-        {hint ? <span className="field-hint">{hint}</span> : null}
+    <div className={stack ? "s-row is-stack" : "s-row"}>
+      <div className="s-row-text">
+        <span className="s-row-label">{label}</span>
+        {hint ? <span className="s-row-hint">{hint}</span> : null}
       </div>
-      <div className="field-control">{children}</div>
+      <div className="s-row-ctrl">{children}</div>
     </div>
   );
 }
 
-interface SubFieldProps extends FieldProps {
-  /** Whether the option it depends on is on; the field folds away while it is off. */
+interface SubSectionProps {
   open: boolean;
+  children: ReactNode;
 }
 
-/**
- * An option that only makes sense while the field above it is on. It stays
- * mounted so it can fold open and shut, and is `inert` while folded so the
- * keyboard and screen readers skip it.
- */
-export function SubField({ open, ...field }: SubFieldProps) {
+/** Smoothly reveals dependent controls only when the parent switch is on. */
+export function Reveal({ open, children }: SubSectionProps) {
+  if (!open) return null;
+  return <div className="s-reveal">{children}</div>;
+}
+
+interface DisclosureProps {
+  label: string;
+  defaultOpen?: boolean;
+  children: ReactNode;
+}
+
+/** Progressive disclosure drawer for advanced / low-frequency settings. */
+export function Disclosure({ label, defaultOpen = false, children }: DisclosureProps) {
+  const [open, setOpen] = useState(defaultOpen);
   return (
-    <div className="sub-field" data-open={open} inert={!open}>
-      <div className="sub-field-clip">
-        <Field {...field} />
-      </div>
+    <div className="s-disclosure">
+      <button
+        type="button"
+        className="s-disclosure-trigger"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span>{label}</span>
+        <ChevronIcon open={open} />
+      </button>
+      {open ? <div className="s-disclosure-body">{children}</div> : null}
     </div>
   );
 }
@@ -69,10 +84,10 @@ export function Toggle({ checked, label, onChange }: ToggleProps) {
       role="switch"
       aria-checked={checked}
       aria-label={label}
-      className="toggle"
+      className="s-toggle"
       onClick={() => onChange(!checked)}
     >
-      <span className="toggle-knob" />
+      <span className="s-toggle-knob" />
     </button>
   );
 }
@@ -82,29 +97,15 @@ interface SliderProps {
   min: number;
   max: number;
   label: string;
-  before?: string;
-  after?: string;
-  /** The exact value shown after the ends, such as "44 px" or "72%". */
   valueText?: string;
   disabled?: boolean;
   onChange: (value: number) => void;
 }
 
-export function Slider({
-  value,
-  min,
-  max,
-  label,
-  before,
-  after,
-  valueText,
-  disabled,
-  onChange,
-}: SliderProps) {
-  const filled = ((value - min) / (max - min)) * 100;
+export function Slider({ value, min, max, label, valueText, disabled, onChange }: SliderProps) {
+  const pct = max > min ? ((value - min) / (max - min)) * 100 : 0;
   return (
-    <div className="slider">
-      {before ? <span className="slider-edge">{before}</span> : null}
+    <div className="s-slider">
       <input
         type="range"
         aria-label={label}
@@ -112,60 +113,88 @@ export function Slider({
         max={max}
         value={value}
         disabled={disabled}
-        style={{ "--filled": `${filled}%` } as CSSProperties}
-        onChange={(event) => onChange(Number(event.target.value))}
+        style={{ "--pct": `${pct}%` } as CSSProperties}
+        onChange={(e) => onChange(Number(e.target.value))}
       />
-      {after ? <span className="slider-edge">{after}</span> : null}
-      {valueText ? <span className="slider-value">{valueText}</span> : null}
+      {valueText ? <span className="s-slider-val">{valueText}</span> : null}
     </div>
   );
 }
 
-export interface ChoiceOption<T extends string> {
+export interface SegOption<T extends string> {
   value: T;
   label: string;
-  /** A miniature of the effect, used by the backdrop choices. */
-  mode?: string;
 }
 
-interface ChoiceGridProps<T extends string> {
+interface SegmentedProps<T extends string> {
   value: T;
   label: string;
-  options: readonly ChoiceOption<T>[];
-  /** Two columns for image-like choices, three for short labels. */
-  columns?: 2 | 3;
+  options: readonly SegOption<T>[];
   onChange: (value: T) => void;
 }
 
-/** A grid of wide choices, each showing what it looks like. */
-export function ChoiceGrid<T extends string>({
+export function Segmented<T extends string>({ value, label, options, onChange }: SegmentedProps<T>) {
+  return (
+    <div className="s-seg" role="radiogroup" aria-label={label}>
+      {options.map((opt) => {
+        const active = opt.value === value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            className={active ? "s-seg-btn is-on" : "s-seg-btn"}
+            onClick={() => onChange(opt.value)}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export interface ModeCardOption<T extends string> {
+  value: T;
+  title: string;
+  desc: string;
+  icon?: ReactNode;
+}
+
+interface ModeCardsProps<T extends string> {
+  value: T;
+  label: string;
+  options: readonly ModeCardOption<T>[];
+  disabled?: boolean;
+  onChange: (value: T) => void;
+}
+
+/** 2-up minimalist mode selector cards matching the reference screenshot. */
+export function ModeCards<T extends string>({
   value,
   label,
   options,
-  columns = 2,
+  disabled,
   onChange,
-}: ChoiceGridProps<T>) {
+}: ModeCardsProps<T>) {
   return (
-    <div
-      className={columns === 3 ? "choice-grid cols-3" : "choice-grid"}
-      role="radiogroup"
-      aria-label={label}
-    >
-      {options.map((option) => {
-        const checked = option.value === value;
+    <div className="s-modes" role="radiogroup" aria-label={label}>
+      {options.map((opt) => {
+        const active = opt.value === value;
         return (
           <button
-            key={option.value}
+            key={opt.value}
             type="button"
             role="radio"
-            aria-checked={checked}
-            className={`choice${option.mode ? "" : " is-text"}${checked ? " is-on" : ""}`}
-            onClick={() => onChange(option.value)}
+            aria-checked={active}
+            disabled={disabled}
+            className={active ? "s-mode-card is-on" : "s-mode-card"}
+            onClick={() => onChange(opt.value)}
           >
-            {option.mode ? (
-              <span className={`choice-swatch mode-${option.mode}`} aria-hidden="true" />
-            ) : null}
-            <span>{option.label}</span>
+            {opt.icon ? <span className="s-mode-ic">{opt.icon}</span> : null}
+            <span className="s-mode-title">{opt.title}</span>
+            <span className="s-mode-desc">{opt.desc}</span>
           </button>
         );
       })}

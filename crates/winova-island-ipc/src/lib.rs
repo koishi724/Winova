@@ -305,10 +305,27 @@ pub enum IslandEvent {
         #[serde(default)]
         id: Option<String>,
     },
+    /// High-risk AI Agent action awaiting explicit user approval in the Dynamic Island.
+    AgentApprovalRequest {
+        /// Unique request id; reply pipe is `\\.\pipe\WinovaApproval_<id>`.
+        id: String,
+        tool: AgentTool,
+        title: String,
+        #[serde(default)]
+        detail: String,
+        #[serde(default = "default_approval_timeout")]
+        timeout_secs: u32,
+    },
 }
 
 fn default_toast_ms() -> u32 {
     2400
+}
+
+/// Default approval timeout in seconds (used by serde and MCP tool defaults).
+#[must_use]
+pub fn default_approval_timeout() -> u32 {
+    60
 }
 
 /// Parses CLI hook arguments after `--island-hook`, e.g.:
@@ -799,6 +816,211 @@ fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Reverse reply payload sent by the Dynamic Island when the user clicks
+/// Allow / Deny on an `AgentApprovalRequest` card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalReply {
+    pub id: String,
+    pub approved: bool,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// Named pipe path for the reverse approval reply of request `id`.
+/// Sanitizes the id to ASCII alphanumeric / `-` / `_` (max 48 chars) so path
+/// separators or pipe wildcards can never escape the pipe namespace.
+#[must_use]
+pub fn approval_reply_pipe_name(id: &str) -> String {
+    let safe: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(48)
+        .collect();
+    format!(r"\\.\pipe\WinovaApproval_{safe}")
+}
+
+/// Sends one `ApprovalReply` line to the approval requester's reverse pipe.
+/// Waits up to 800 ms for the listener to create the pipe instance.
+pub fn send_approval_reply(reply: &ApprovalReply) -> bool {
+    let pipe_name = approval_reply_pipe_name(&reply.id);
+    let pipe_wide = wide_null(&pipe_name);
+    // SAFETY: read-only wait for a local named pipe instance.
+    let _ = unsafe { WaitNamedPipeW(PCWSTR(pipe_wide.as_ptr()), 800) };
+    send_json_line(&pipe_name, reply).is_ok()
+}
+
+fn timeout_reply(id: &str, reason: &str) -> ApprovalReply {
+    ApprovalReply {
+        id: id.to_owned(),
+        approved: false,
+        reason: reason.to_owned(),
+    }
+}
+
+fn wake_named_pipe(pipe_name: &str) {
+    let pipe_wide = wide_null(pipe_name);
+    // SAFETY: briefly connect and close our own listening pipe to unblock
+    // `ConnectNamedPipe` so the reader thread can exit without leaking.
+    unsafe {
+        if let Ok(h) = CreateFileW(
+            PCWSTR(pipe_wide.as_ptr()),
+            GENERIC_WRITE.0,
+            FILE_SHARE_NONE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        ) && h != INVALID_HANDLE_VALUE
+        {
+            let _ = CloseHandle(h);
+        }
+    }
+}
+
+/// Pre-created single-shot approval reply pipe. The pipe exists in the kernel
+/// immediately after construction, so callers can safely send the Dynamic
+/// Island event without racing a user click against pipe creation.
+pub struct ApprovalPipe {
+    id: String,
+    pipe_name: String,
+    rx: std::sync::mpsc::Receiver<ApprovalReply>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl ApprovalPipe {
+    /// Blocks up to `timeout` for a reply. On timeout returns
+    /// `{ approved: false, reason: "timeout" }` and deterministically joins
+    /// the pipe reader thread (no leaked threads or pipe handles).
+    #[must_use]
+    pub fn wait(mut self, timeout: std::time::Duration) -> ApprovalReply {
+        match self.rx.recv_timeout(timeout) {
+            Ok(mut reply) => {
+                if reply.id.is_empty() {
+                    reply.id.clone_from(&self.id);
+                }
+                self.finish();
+                reply
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                self.finish();
+                timeout_reply(&self.id, "timeout")
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                self.finish();
+                timeout_reply(&self.id, "pipe_closed")
+            }
+        }
+    }
+
+    fn finish(&mut self) {
+        wake_named_pipe(&self.pipe_name);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for ApprovalPipe {
+    fn drop(&mut self) {
+        if self.join.is_some() {
+            self.finish();
+        }
+    }
+}
+
+/// Creates the single-instance reply pipe synchronously and starts a blocked
+/// reader thread that accepts exactly one JSON-line `ApprovalReply`.
+pub fn prepare_approval_pipe(id: &str) -> io::Result<ApprovalPipe> {
+    use std::sync::mpsc;
+
+    let pipe_name = approval_reply_pipe_name(id);
+    let pipe_wide = wide_null(&pipe_name);
+    // SAFETY: creating a local inbound byte-mode named pipe owned by the reader thread.
+    let handle = unsafe {
+        CreateNamedPipeW(
+            PCWSTR(pipe_wide.as_ptr()),
+            FILE_FLAGS_AND_ATTRIBUTES(PIPE_ACCESS_INBOUND.0),
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            1,
+            16 * 1024,
+            16 * 1024,
+            0,
+            None,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let raw_addr = handle.0 as usize;
+    let (tx, rx) = mpsc::channel::<ApprovalReply>();
+    let join = thread::Builder::new()
+        .name("winova-approval-reply".into())
+        .spawn(move || {
+            use windows::Win32::Foundation::HANDLE;
+            let handle = HANDLE(raw_addr as *mut core::ffi::c_void);
+            // SAFETY: valid pipe handle owned exclusively by this thread.
+            let connected = unsafe { ConnectNamedPipe(handle, None) }.is_ok()
+                || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+            if connected {
+                let mut acc = Vec::<u8>::with_capacity(512);
+                let mut buf = [0u8; 2048];
+                loop {
+                    let mut read = 0u32;
+                    let ok = unsafe { ReadFile(handle, Some(&mut buf), Some(&raw mut read), None) };
+                    if ok.is_err() || read == 0 {
+                        break;
+                    }
+                    acc.extend_from_slice(&buf[..read as usize]);
+                    if acc.contains(&b'\n') || acc.len() > 64 * 1024 {
+                        break;
+                    }
+                }
+                if let Ok(text) = std::str::from_utf8(&acc) {
+                    for line in text.lines() {
+                        let t = line.trim();
+                        if t.is_empty() {
+                            continue;
+                        }
+                        if let Ok(reply) = serde_json::from_str::<ApprovalReply>(t) {
+                            let _ = tx.send(reply);
+                            break;
+                        }
+                    }
+                }
+            }
+            unsafe {
+                let _ = DisconnectNamedPipe(handle);
+                let _ = CloseHandle(handle);
+            }
+        });
+    match join {
+        Ok(j) => Ok(ApprovalPipe {
+            id: id.to_owned(),
+            pipe_name,
+            rx,
+            join: Some(j),
+        }),
+        Err(e) => {
+            // SAFETY: pipe handle was not moved into a thread on spawn failure.
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Convenience wrapper: prepares the reverse pipe and waits up to `timeout`.
+/// Prefer [`prepare_approval_pipe`] when sending the event after listener creation.
+#[must_use]
+pub fn wait_approval_reply(id: &str, timeout: std::time::Duration) -> ApprovalReply {
+    match prepare_approval_pipe(id) {
+        Ok(pipe) => pipe.wait(timeout),
+        Err(_) => timeout_reply(id, "pipe_create_failed"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -869,5 +1091,101 @@ mod tests {
             AgentTool::detect_from_app("WeChat", "Tencent.WeChat", "你好"),
             None
         );
+    }
+
+    #[test]
+    fn approval_reply_pipe_name_sanitizes_untrusted_ids() {
+        let p = approval_reply_pipe_name(r"..\\evil/..:..|*?<>{}");
+        assert!(p.starts_with(r"\\.\pipe\WinovaApproval_"));
+        let suffix = p.strip_prefix(r"\\.\pipe\WinovaApproval_").unwrap_or("");
+        assert!(suffix.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        assert_eq!(approval_reply_pipe_name("abc-123_XYZ"), r"\\.\pipe\WinovaApproval_abc-123_XYZ");
+        assert!(approval_reply_pipe_name(&"a".repeat(100)).len() <= r"\\.\pipe\WinovaApproval_".len() + 48);
+    }
+
+    #[test]
+    fn agent_approval_event_json_contract() {
+        let ev = IslandEvent::AgentApprovalRequest {
+            id: "req-1".into(),
+            tool: AgentTool::ClaudeCode,
+            title: "删除文件".into(),
+            detail: "确认删除 report.pdf".into(),
+            timeout_secs: default_approval_timeout(),
+        };
+        let j = serde_json::to_string(&ev).expect("ser");
+        assert!(j.contains(r#""type":"agent_approval_request""#));
+        let v: serde_json::Value = serde_json::from_str(&j).expect("val");
+        assert_eq!(v["tool"], "claude_code");
+        assert_eq!(v["timeout_secs"], 60);
+
+        // Serde default fills timeout_secs when omitted by older callers.
+        let back: IslandEvent = serde_json::from_str(
+            r#"{"type":"agent_approval_request","id":"r2","tool":"codex","title":"t"}"#,
+        )
+        .expect("de");
+        match back {
+            IslandEvent::AgentApprovalRequest { timeout_secs, detail, .. } => {
+                assert_eq!(timeout_secs, 60);
+                assert!(detail.is_empty());
+            }
+            _ => panic!("expected AgentApprovalRequest"),
+        }
+    }
+
+    #[test]
+    fn approval_pipe_end_to_end_approved_and_rejected() {
+        // Scenario 1: approved.
+        let id1 = format!("test-ok-{}", std::process::id());
+        let listener1 = prepare_approval_pipe(&id1).expect("prepare 1");
+        let rid1 = id1.clone();
+        let sender1 = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            send_approval_reply(&ApprovalReply {
+                id: rid1,
+                approved: true,
+                reason: "user clicked allow".into(),
+            })
+        });
+        let r1 = listener1.wait(std::time::Duration::from_secs(3));
+        assert!(sender1.join().unwrap_or(false), "send_approval_reply #1 failed");
+        assert!(r1.approved, "expected approved, got {r1:?}");
+        assert_eq!(r1.reason, "user clicked allow");
+
+        // Scenario 2: rejected via convenience wrapper.
+        let id2 = format!("test-no-{}", std::process::id());
+        let rid2 = id2.clone();
+        let sender2 = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            send_approval_reply(&ApprovalReply {
+                id: rid2,
+                approved: false,
+                reason: "deny".into(),
+            })
+        });
+        let r2 = wait_approval_reply(&id2, std::time::Duration::from_secs(3));
+        assert!(sender2.join().unwrap_or(false), "send_approval_reply #2 failed");
+        assert!(!r2.approved);
+        assert_eq!(r2.reason, "deny");
+    }
+
+    #[test]
+    fn approval_pipe_short_timeout_150ms_returns_timeout_without_leaking() {
+        let id = format!("test-timeout-{}", std::process::id());
+        let start = std::time::Instant::now();
+        let r = wait_approval_reply(&id, std::time::Duration::from_millis(150));
+        let elapsed = start.elapsed();
+        assert!(!r.approved);
+        assert_eq!(r.reason, "timeout");
+        assert_eq!(r.id, id);
+        assert!(elapsed < std::time::Duration::from_secs(2), "timeout join took {elapsed:?}");
+    }
+
+    #[test]
+    fn approval_pipe_drop_before_reply_wakes_and_joins_thread() {
+        let id = format!("test-drop-{}", std::process::id());
+        let pipe = prepare_approval_pipe(&id).expect("prepare drop");
+        let start = std::time::Instant::now();
+        drop(pipe);
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
 }

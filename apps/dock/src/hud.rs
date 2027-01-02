@@ -875,9 +875,10 @@ impl Hud {
         }
         self.closing = false;
         self.watching = false;
-        if self.clock.value() <= 0.001 {
+        if !self.on_screen() || self.clock.value() <= 0.001 {
             self.clock.restart();
             self.root.SetOpacity(0.0)?;
+            self.root.SetOffset(Vector3::new(0.0, (-8.0 * self.scale).round(), 0.0))?;
         } else {
             self.clock.show();
         }
@@ -903,6 +904,8 @@ impl Hud {
             }
         }
         self.card.SetIsVisible(true)?;
+        self.devices_layer.SetIsVisible(self.expanded)?;
+        self.mixer_layer.SetIsVisible(true)?;
         // Whatever the button is doing right now belongs to the click that
         // summoned the card, not to a click "outside" it.
         self.left_down = left_button_down();
@@ -1592,6 +1595,29 @@ impl Hud {
         self.relayout()
     }
 
+    /// Tears down all visible DComp layers and hides the HUD window cleanly so
+    /// `HostBackdropBrush` / semi-transparent visuals never leave a ghost plate
+    /// on screen after dismissal.
+    fn finish_hide(&mut self) -> Result<()> {
+        self.root.SetOpacity(0.0)?;
+        self.card.SetIsVisible(false)?;
+        self.devices_layer.SetIsVisible(false)?;
+        self.mixer_layer.SetIsVisible(false)?;
+        if let Some(plate) = &self.plate {
+            plate.SetIsVisible(false)?;
+        }
+        // SAFETY: Timers and window are ours.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), ANIM_TIMER);
+            let _ = KillTimer(Some(self.hwnd), SESSION_TIMER);
+            let _ = KillTimer(Some(self.hwnd), HIDE_TIMER);
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+        self.watching = false;
+        self.closing = false;
+        Ok(())
+    }
+
     fn animate(&mut self) -> Result<()> {
         let now = Instant::now();
         // A drag that has stopped moving is a level the user has chosen: hand
@@ -1604,35 +1630,20 @@ impl Hud {
             self.commit_level();
         }
         let value = self.clock.advance();
+        if self.closing && value < GHOST_OPACITY {
+            // Drop opacity to 0 and hide every backdrop/content layer *before*
+            // hiding the Win32 window so no frosted ghost frame ever lingers.
+            return self.finish_hide();
+        }
         self.root.SetOpacity(value)?;
         self.root.SetOffset(Vector3::new(
             0.0,
             ((1.0 - value) * -8.0 * self.scale).round(),
             0.0,
         ))?;
-        if self.closing && value < GHOST_OPACITY {
-            // Nothing is left to look at. The glass is part of the card's own
-            // tree, so there is no window-level backdrop to switch off — the
-            // window can simply go, and no plate outlives the content.
-            self.card.SetIsVisible(false)?;
-            // SAFETY: Timer and window are ours.
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), ANIM_TIMER);
-                let _ = KillTimer(Some(self.hwnd), SESSION_TIMER);
-                let _ = ShowWindow(self.hwnd, SW_HIDE);
-            }
-            self.watching = false;
-            return Ok(());
-        }
         if self.clock.settled() {
             if self.closing {
-                // SAFETY: Timer and window are ours.
-                unsafe {
-                    let _ = KillTimer(Some(self.hwnd), ANIM_TIMER);
-                    let _ = KillTimer(Some(self.hwnd), SESSION_TIMER);
-                    let _ = ShowWindow(self.hwnd, SW_HIDE);
-                }
-                self.watching = false;
+                return self.finish_hide();
             } else {
                 // Fully up: nothing to animate, but a click elsewhere still
                 // has to close the card, so the timer drops to a slow tick.

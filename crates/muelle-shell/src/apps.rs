@@ -459,6 +459,120 @@ fn is_junk(name: &str, path: &Path) -> bool {
     junk_name(name) || installer_target(path) || orphan_plugin(name, path)
 }
 
+/// Flow Launcher / Start Menu style junk-shortcut filter that is stricter about
+/// *targets* and *affixes* while never eating real apps such as 腾讯文档 / WPS.
+///
+/// - Target extension is a document / help / link type (`.url`, `.chm`, `.hlp`,
+///   `.txt`, `.html`, `.htm`, `.pdf`, `.md`, `.rtf`).
+/// - Target is a typical uninstaller (`unins000.exe`, `uninstall.exe`,
+///   `uninst.exe`, or `msiexec.exe` invoked with `/x`).
+/// - Name starts or ends with an explicit noise affix (CJK affixes match without
+///   whitespace; Latin affixes require a word boundary so "Helper" != "Help").
+#[must_use]
+pub fn is_junk_shortcut(name: &str, target_path: Option<&str>) -> bool {
+    if let Some(raw) = target_path {
+        let trimmed = raw.trim();
+        // Strip any trailing command-line arguments from `.exe ...` strings.
+        let exe_part = executable_from_command(trimmed);
+        let path_part = exe_part.as_deref().unwrap_or_else(|| trimmed.trim_matches('"'));
+        if let Some(ext) = Path::new(path_part)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+        {
+            if matches!(
+                ext.as_str(),
+                "url" | "chm" | "hlp" | "txt" | "html" | "htm" | "pdf" | "md" | "rtf"
+            ) {
+                return true;
+            }
+        }
+        let file_name = Path::new(path_part)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if file_name.starts_with("unins") || matches!(file_name.as_str(), "uninst.exe" | "remove.exe")
+        {
+            return true;
+        }
+        if file_name == "msiexec.exe" {
+            let lower_full = trimmed.to_ascii_lowercase();
+            if lower_full.split_whitespace().any(|tok| tok == "/x" || tok.starts_with("/x{")) {
+                return true;
+            }
+        }
+    }
+
+    let lower = name.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    const CJK_PREFIX: &[&str] = &["卸载", "自述", "许可证"];
+    const ASCII_PREFIX: &[&str] = &[
+        "uninstall",
+        "help",
+        "readme",
+        "release notes",
+        "changelog",
+        "license",
+    ];
+    const CJK_SUFFIX: &[&str] = &["帮助", "官网", "主页", "卸载"];
+    const ASCII_SUFFIX: &[&str] = &[
+        "help",
+        "readme",
+        "documentation",
+        "website",
+        "manual",
+        "uninstall",
+    ];
+    for p in CJK_PREFIX {
+        if lower.starts_with(p) {
+            return true;
+        }
+    }
+    for s in CJK_SUFFIX {
+        if lower.ends_with(s) {
+            return true;
+        }
+    }
+    for p in ASCII_PREFIX {
+        if prefix_word(&lower, p) {
+            return true;
+        }
+    }
+    for s in ASCII_SUFFIX {
+        if suffix_word(&lower, s) {
+            return true;
+        }
+    }
+    false
+}
+
+fn prefix_word(text: &str, prefix: &str) -> bool {
+    if text == prefix {
+        return true;
+    }
+    text.strip_prefix(prefix)
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|c| !c.is_alphanumeric())
+}
+
+fn suffix_word(text: &str, suffix: &str) -> bool {
+    if text == suffix {
+        return true;
+    }
+    text.strip_suffix(suffix)
+        .and_then(|head| head.chars().next_back())
+        .is_some_and(|c| !c.is_alphanumeric())
+}
+
+/// Launcher query helper: full pinyin, pinyin initials, and fuzzy matching.
+#[must_use]
+pub fn match_app_query(name: &str, query: &str) -> bool {
+    crate::search::score(name, query).is_some()
+}
+
 fn junk_name(name: &str) -> bool {
     let lower = name.trim().to_lowercase();
     const CJK: [&str; 6] = ["卸载", "解除安装", "修复", "安装程序", "更新程序", "移除"];
@@ -808,7 +922,7 @@ fn collect_registered_programs(
             if seen_keys.contains(&compare_key(&name)) {
                 continue;
             }
-            if is_junk(&name, Path::new(&id)) {
+            if is_junk(&name, Path::new(&id)) || is_junk_shortcut(&name, Some(&id)) {
                 continue;
             }
             if seen_ids.insert(identity) {
@@ -863,6 +977,9 @@ fn collect_packaged(
         let Some(folder) = folder else {
             return;
         };
+        // Same resolved `.exe` launched by two shortcuts: keep one entry with
+        // the shortest clean display name ("WeChat" vs "WeChat (Shortcut)").
+        let mut exe_pos: HashMap<String, usize> = HashMap::new();
         let mut enum_ids: Option<IEnumIDList> = None;
         if folder
             .EnumObjects(
@@ -895,10 +1012,26 @@ fn collect_packaged(
             let key = name.to_lowercase();
             if name.is_empty()
                 || junk_name(&name)
+                || is_junk_shortcut(&name, exe.as_deref())
                 || seen_names.contains(&key)
-                || !seen_ids.insert(id.clone())
             {
                 continue;
+            }
+            if let Some(exe_key) = exe.as_deref().map(str::to_lowercase) {
+                if let Some(&pos) = exe_pos.get(&exe_key) {
+                    if name.chars().count() < apps[pos].name.chars().count() {
+                        seen_names.remove(&apps[pos].name.to_lowercase());
+                        seen_names.insert(key.clone());
+                        apps[pos].name = name;
+                    }
+                    continue;
+                }
+            }
+            if !seen_ids.insert(id.clone()) {
+                continue;
+            }
+            if let Some(exe_key) = exe.as_deref().map(str::to_lowercase) {
+                exe_pos.insert(exe_key, apps.len());
             }
             seen_names.insert(key);
             seen_keys.insert(compare_key(&name));
@@ -1264,6 +1397,38 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn junk_shortcuts_are_filtered_without_eating_real_apps() {
+        assert!(is_junk_shortcut("卸载网易云音乐", None));
+        assert!(is_junk_shortcut("Uninstall Foo", Some(r"C:\Foo\foo.exe")));
+        assert!(is_junk_shortcut("README", None));
+        assert!(is_junk_shortcut("Project Help", None));
+        assert!(is_junk_shortcut("产品官网", Some(r"C:\Foo\app.exe")));
+        assert!(is_junk_shortcut("Foo", Some(r"C:\Foo\https.url")));
+        assert!(is_junk_shortcut("Bar", Some(r"C:\Bar\manual.chm")));
+        assert!(is_junk_shortcut("Baz", Some(r"C:\Baz\unins000.exe")));
+        assert!(is_junk_shortcut("Qux", Some(r"C:\Qux\uninst.exe")));
+        assert!(is_junk_shortcut(
+            "InstallShield MSI",
+            Some(r"C:\Windows\System32\msiexec.exe /x{1234}")
+        ));
+
+        for keep in ["微信", "腾讯文档", "WPS Office", "Visual Studio Code", "Microsoft Word"] {
+            assert!(
+                !is_junk_shortcut(keep, Some(r"C:\Program Files\App\app.exe")),
+                "must keep {keep}"
+            );
+        }
+    }
+
+    #[test]
+    fn app_query_matches_pinyin_initials() {
+        assert!(match_app_query("微信", "wx"));
+        assert!(match_app_query("网易云音乐", "wyy"));
+        assert!(match_app_query("Visual Studio Code", "vsc"));
+        assert!(!match_app_query("微信", "zzzzqqqq"));
     }
 
     #[test]

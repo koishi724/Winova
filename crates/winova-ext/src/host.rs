@@ -83,7 +83,9 @@ struct SharedState {
 pub struct ExtensionHost {
     ext: InstalledExtension,
     dpi: f32,
-    stop: Arc<AtomicBool>,
+    /// Current run's stop flag + supervisor handle; replaced on every restart so
+    /// a cancelled supervisor never observes a later run's `stop = false`.
+    run_ctl: Arc<Mutex<Option<(Arc<AtomicBool>, thread::JoinHandle<()>)>>>,
     shared: Arc<Mutex<SharedState>>,
     tx: Arc<Mutex<Option<Sender<HostMessage>>>>,
     seq_counter: Arc<AtomicU64>,
@@ -91,7 +93,6 @@ pub struct ExtensionHost {
 
 impl ExtensionHost {
     pub fn spawn(ext: InstalledExtension, dpi: f32, dark: bool) -> Self {
-        let stop = Arc::new(AtomicBool::new(false));
         let theme = if dark { "dark" } else { "light" }.to_owned();
         let shared = Arc::new(Mutex::new(SharedState {
             state: ExtState::Starting,
@@ -106,7 +107,7 @@ impl ExtensionHost {
         let host = Self {
             ext,
             dpi,
-            stop,
+            run_ctl: Arc::new(Mutex::new(None)),
             shared,
             tx,
             seq_counter,
@@ -192,17 +193,27 @@ impl ExtensionHost {
     }
 
     pub fn retry(&self) {
+        self.stop_current_run();
         if let Ok(mut s) = self.shared.lock() {
             s.crashes.clear();
             s.last_error = None;
             s.state = ExtState::Starting;
         }
-        self.stop.store(false, Ordering::Release);
         self.start_supervisor();
     }
 
+    /// In-place hot restart keeping the same `Arc<ExtensionHost>` alive so all
+    /// widget cards already holding it switch to the new process transparently.
+    pub fn restart(&self) {
+        self.retry();
+    }
+
     pub fn shutdown(&self) {
-        self.stop.store(true, Ordering::Release);
+        if let Ok(slot) = self.run_ctl.lock()
+            && let Some((stop, _)) = slot.as_ref()
+        {
+            stop.store(true, Ordering::Release);
+        }
         self.send(HostMessage::Shutdown {});
     }
 
@@ -214,25 +225,48 @@ impl ExtensionHost {
         }
     }
 
+    fn stop_current_run(&self) {
+        self.send(HostMessage::Shutdown {});
+        let taken = self.run_ctl.lock().ok().and_then(|mut slot| slot.take());
+        if let Some((stop, handle)) = taken {
+            stop.store(true, Ordering::Release);
+            // Bounded grace window so the child exits and closes its pipe end
+            // before a new supervisor run creates a fresh pipe.
+            for _ in 0..30 {
+                if handle.is_finished() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
+        }
+        if let Ok(mut tx) = self.tx.lock() {
+            *tx = None;
+        }
+    }
+
     fn start_supervisor(&self) {
         let ext = self.ext.clone();
         let dpi = self.dpi;
-        let stop = Arc::clone(&self.stop);
+        let stop = Arc::new(AtomicBool::new(false));
         let shared = Arc::clone(&self.shared);
         let tx_slot = Arc::clone(&self.tx);
         let seq_counter = Arc::clone(&self.seq_counter);
 
-        thread::spawn(move || {
+        let stop_for_thread = Arc::clone(&stop);
+        let handle = thread::spawn(move || {
             let backoffs = [1u64, 4, 16];
             loop {
-                if stop.load(Ordering::Acquire) {
+                if stop_for_thread.load(Ordering::Acquire) {
                     return;
                 }
-                let run_res = run_once(&ext, dpi, &stop, &shared, &tx_slot, &seq_counter);
+                let run_res = run_once(&ext, dpi, &stop_for_thread, &shared, &tx_slot, &seq_counter);
                 if let Ok(mut slot) = tx_slot.lock() {
                     *slot = None;
                 }
-                if stop.load(Ordering::Acquire) {
+                if stop_for_thread.load(Ordering::Acquire) {
                     return;
                 }
                 let err_msg = match run_res {
@@ -266,13 +300,16 @@ impl ExtensionHost {
                     return;
                 }
                 for _ in 0..(wait_secs * 10) {
-                    if stop.load(Ordering::Acquire) {
+                    if stop_for_thread.load(Ordering::Acquire) {
                         return;
                     }
                     thread::sleep(Duration::from_millis(100));
                 }
             }
         });
+        if let Ok(mut slot) = self.run_ctl.lock() {
+            *slot = Some((stop, handle));
+        }
     }
 }
 

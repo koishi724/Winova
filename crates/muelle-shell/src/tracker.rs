@@ -685,6 +685,148 @@ pub fn visible_windows_of(pid: u32) -> Vec<isize> {
     state.hwnds
 }
 
+/// Closes a tray application's menu when the user clicks outside it.
+///
+/// A native menu only dismisses itself on an outside click while its owner
+/// window is the foreground. Some tray apps (Wallpaper Engine, ...) never win
+/// the foreground from a `WS_EX_NOACTIVATE` bar, so their menu keeps the
+/// screen until a menu item is picked. Explorer is not in the way here to
+/// dismiss it, so the shell does: if a mouse button went down since the last
+/// call and the cursor is outside every popup the process opened after
+/// `pre_visible` (and outside every `#32768` menu), `WM_CANCELMODE` goes to
+/// the process's top-level windows, which ends the menu loop (and makes Qt
+/// close its popups). No input is synthesized.
+///
+/// Call this on every poll so the explicit edge detector stays in step with
+/// the physical button state; returns `true` when a cancel was sent.
+/// `was_down` tracks the previous poll's button state across calls.
+pub fn cancel_tray_popup_on_outside_click(
+    pid: u32,
+    pre_visible: &[isize],
+    armed: bool,
+    was_down: &mut bool,
+) -> bool {
+    use windows::Win32::UI::{
+        Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON},
+        WindowsAndMessaging::{
+            GetCursorPos, PostMessageW, WA_INACTIVE, WM_ACTIVATE, WM_CANCELMODE,
+        },
+    };
+    // SAFETY: read-only key state queries. Only the high-order bit (physical
+    // state right now) is used — `& 0x8001` fired on stale since-last-call bits
+    // long after the click had ended.
+    let down = unsafe {
+        [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
+            .iter()
+            .any(|key| (GetAsyncKeyState(i32::from(key.0)) as u16 & 0x8000) != 0)
+    };
+    let edge = rising_edge(down, was_down);
+    if !edge || !armed || pid == 0 {
+        return false;
+    }
+    let mut cursor = POINT::default();
+    // SAFETY: `cursor` is a valid output parameter.
+    if unsafe { GetCursorPos(&mut cursor) }.is_err() {
+        return false;
+    }
+    struct Scan<'a> {
+        pid: u32,
+        pre_visible: &'a [isize],
+        cursor: POINT,
+        inside: bool,
+        owners: Vec<HWND>,
+        popups: Vec<HWND>,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> BOOL {
+        // SAFETY: `param` points to our local `Scan` for the whole `EnumWindows`.
+        let state = unsafe { &mut *(param.0 as *mut Scan<'_>) };
+        // SAFETY: read-only queries on a live top-level window.
+        unsafe {
+            let mut owner_pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut owner_pid));
+            let menu = is_win32_menu_class(hwnd);
+            if owner_pid == state.pid {
+                state.owners.push(hwnd);
+            }
+            if !IsWindowVisible(hwnd).as_bool() {
+                return BOOL::from(true);
+            }
+            let ours = owner_pid == state.pid && !state.pre_visible.contains(&(hwnd.0 as isize));
+            if ours && !menu {
+                // Self-drawn menus (Electron / Tauri / Qt) that never won the
+                // foreground: collect them so they also get a synthetic
+                // `WM_ACTIVATE(WA_INACTIVE)` notification below. Match popup
+                // styles broadly — QQ is topmost without WS_POPUP, Tauri menus
+                // can omit WS_POPUP too, so accept either like `popup_over`.
+                let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                if (style & WS_POPUP.0) != 0 || (ex_style & WS_EX_TOPMOST.0) != 0 {
+                    state.popups.push(hwnd);
+                }
+            }
+            if !(menu || ours) {
+                return BOOL::from(true);
+            }
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect).is_ok()
+                && state.cursor.x >= rect.left
+                && state.cursor.x < rect.right
+                && state.cursor.y >= rect.top
+                && state.cursor.y < rect.bottom
+            {
+                state.inside = true;
+            }
+        }
+        BOOL::from(true)
+    }
+    let mut scan = Scan {
+        pid,
+        pre_visible,
+        cursor,
+        inside: false,
+        owners: Vec::new(),
+        popups: Vec::new(),
+    };
+    // SAFETY: read-only enumeration; `scan` outlives `EnumWindows`.
+    unsafe {
+        let _ = EnumWindows(Some(visit), LPARAM((&raw mut scan) as isize));
+    }
+    if scan.inside {
+        return false;
+    }
+    for hwnd in scan.owners {
+        // SAFETY: plain notification message without pointers.
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_CANCELMODE, WPARAM(0), LPARAM(0));
+        }
+    }
+    for hwnd in scan.popups {
+        // SAFETY: plain notification messages without pointers; WA_INACTIVE /
+        // WM_ACTIVATEAPP(0) / WM_KILLFOCUS(0) cover Electron, Chromium, Qt,
+        // Tauri/WebView2 and custom Win32 popups.
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{WM_ACTIVATEAPP, WM_KILLFOCUS};
+            let _ = PostMessageW(
+                Some(hwnd),
+                WM_ACTIVATE,
+                WPARAM(WA_INACTIVE as usize),
+                LPARAM(0),
+            );
+            let _ = PostMessageW(Some(hwnd), WM_ACTIVATEAPP, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(hwnd), WM_KILLFOCUS, WPARAM(0), LPARAM(0));
+        }
+    }
+    true
+}
+
+/// Pure rising-edge state machine: `true` only on the transition from released
+/// to pressed, updating `was_down` on every sample.
+fn rising_edge(down: bool, was_down: &mut bool) -> bool {
+    let edge = down && !*was_down;
+    *was_down = down;
+    edge
+}
+
 /// `true` while `pid` has a visible popup/menu window that was **not** visible
 /// in `pre_visible` (the snapshot taken right before the tray icon was clicked).
 #[must_use]
@@ -1604,5 +1746,16 @@ mod tests {
             fold_helper_with(orphan, |_| false),
             r"c:\temp\steamwebhelper.exe"
         );
+    }
+
+    #[test]
+    fn outside_click_edge_fires_once_per_press() {
+        let mut was_down = false;
+        assert!(super::rising_edge(true, &mut was_down), "press edge fires");
+        assert!(!super::rising_edge(true, &mut was_down), "held button does not re-fire");
+        assert!(!super::rising_edge(true, &mut was_down), "still held, still no fire");
+        assert!(!super::rising_edge(false, &mut was_down), "release does not fire");
+        assert!(!was_down, "release resets tracker");
+        assert!(super::rising_edge(true, &mut was_down), "next press fires again");
     }
 }

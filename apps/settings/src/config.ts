@@ -134,7 +134,49 @@ export interface Config {
   autoUpdate: boolean;
   extensionsEnabled: boolean;
   updateSource: UpdateSource;
+  contentSearch?: ContentSearchConfig;
+  agentBridge?: AgentBridgeConfig;
   language: Language;
+}
+
+export interface ContentSearchConfig {
+  enabled: boolean;
+  extraRoots: string[];
+}
+
+export interface AgentBridgeConfig {
+  approvalRequired: boolean;
+  focusShield: boolean;
+}
+
+export interface ContentSearchStatus {
+  running: boolean;
+  indexed: number;
+  scanning: boolean;
+}
+
+export interface McpClientStatus {
+  client: string;
+  configPath: string;
+  exists: boolean;
+  configured: boolean;
+}
+
+export interface ExtensionRecord {
+  id: string;
+  name: string;
+  version: string;
+  category: string;
+  description: string;
+  author: string;
+  license: string;
+  tags: string[];
+  permissions: string[];
+  surfaces: string[];
+  enabled: boolean;
+  devWatch: boolean;
+  dir: string;
+  previewDataUrl: string | null;
 }
 
 export const ICON_SIZE = { min: 32, max: 96 } as const;
@@ -151,6 +193,10 @@ export interface UpdateInfo {
   version: string;
   /** Release page with the notes, if the manifest has one. */
   notes: string | null;
+  /** Markdown changelog displayed directly inside the Update Panel. */
+  changelog: string;
+  /** Optional ISO-8601 publish date. */
+  publishedAt: string | null;
 }
 
 /** Resolves to the newer version available, or null when up to date. */
@@ -168,3 +214,45 @@ export const getAgentHookStatuses = () => invoke<HookStatus[]>("get_agent_hook_s
 export const installAgentHook = (tool: string) => invoke<HookStatus[]>("install_agent_hook", { tool });
 export const uninstallAgentHook = (tool: string) => invoke<HookStatus[]>("uninstall_agent_hook", { tool });
 export const installUpdate = () => invoke<void>("install_update");
+
+export interface ShellModeStatus {
+  mode: "replace" | "coexist";
+  explorerRunning: boolean;
+}
+
+export interface OtpHelperInfo {
+  ok: boolean;
+  url: string;
+  apkCached: boolean;
+  apkFileName: string;
+  smsWebhookUrl: string;
+}
+
+export const getShellMode = () => invoke<ShellModeStatus>("get_shell_mode");
+export const setShellMode = (mode: "replace" | "coexist") =>
+  invoke<ShellModeStatus>("set_shell_mode", { mode });
+export const triggerOtpHelper = (port: number) =>
+  invoke<OtpHelperInfo>("trigger_otp_helper", { port });
+export const getContentSearchStatus = () =>
+  invoke<ContentSearchStatus>("get_content_search_status");
+export const getMcpClientStatuses = () =>
+  invoke<McpClientStatus[]>("get_mcp_client_statuses");
+export const installMcpClient = (client: string) =>
+  invoke<McpClientStatus[]>("install_mcp_client", { client });
+export const uninstallMcpClient = (client: string) =>
+  invoke<McpClientStatus[]>("uninstall_mcp_client", { client });
+
+export const listInstalledExtensions = () =>
+  invoke<ExtensionRecord[]>("list_installed_extensions");
+export const setExtensionEnabled = (id: string, enabled: boolean) =>
+  invoke<ExtensionRecord[]>("set_extension_enabled", { id, enabled });
+export const setExtensionDevWatch = (id: string, enabled: boolean) =>
+  invoke<ExtensionRecord[]>("set_extension_dev_watch", { id, enabled });
+export const uninstallExtension = (id: string) =>
+  invoke<ExtensionRecord[]>("uninstall_extension", { id });
+export const importLocalExtension = () =>
+  invoke<ExtensionRecord[] | null>("import_local_extension");
+export const saveExtensionPreview = (id: string, pngBase64: string) =>
+  invoke<ExtensionRecord[]>("save_extension_preview", { id, pngBase64 });
+export const pickPreviewBackground = () =>
+  invoke<string | null>("pick_preview_background");

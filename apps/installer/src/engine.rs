@@ -563,6 +563,8 @@ fn stop_winova_processes(install_dir: &Path) {
         "winova-drop.exe",
         "winova-bt.exe",
         "winova-ai.exe",
+        "winova-content.exe",
+        "winova-mcp.exe",
     ] {
         let _ = run_hidden("taskkill.exe", &["/F", "/IM", proc_name]);
     }

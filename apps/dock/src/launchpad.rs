@@ -5,7 +5,7 @@
 //! is ours, on DirectComposition, so it opens without a WebView or a second
 //! runtime. Folders are made by dropping one app onto another.
 
-use crate::type_scale::{BODY, CAPTION, HERO_CUE, LABEL, STRONG};
+use crate::type_scale::{CAPTION, HERO_CUE, LABEL, STRONG};
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
@@ -63,17 +63,17 @@ use windows::{
                 SHGetKnownFolderIDList,
             },
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow,
-                GetMessageW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW,
-                IsWindowVisible,
+                CreateWindowExW, DefWindowProcW, DispatchMessageW, GWL_EXSTYLE,
+                GetForegroundWindow, GetMessageW, GetWindowLongPtrW, GetWindowThreadProcessId,
+                HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IsWindowVisible,
                 KillTimer, LoadCursorW, MA_ACTIVATE, MSG, PM_REMOVE, PeekMessageW, PostMessageW,
                 PostQuitMessage, RegisterClassW, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-                SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
-                TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_IME_COMPOSITION,
-                WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS,
-                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-                WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW,
-                WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
+                ShowWindow, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE,
+                WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
+                WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL,
+                WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW,
+                WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
@@ -498,9 +498,12 @@ struct Pad {
     title_press: Option<TitleHit>,
     /// Where the title's name and its back chip are, in window pixels.
     title_box: [f32; 4],
-    /// Right-click menu: the tile it acts on, drawn inside `menu_box`.
+    /// Right-click menu: the tile it acts on, drawn inside `menu_box`,
+    /// styled identically to Winova's unified `crate::menu` glass sheet.
     menu: Option<GridItem>,
     menu_layer: ContainerVisual,
+    menu_hover: SpriteVisual,
+    menu_hot: Option<usize>,
     menu_box: [f32; 4],
     /// Set when a press was spent on the menu or the chip, so the matching
     /// release is not read as a click on empty space, which closes the pad.
@@ -751,8 +754,13 @@ impl Pad {
                 lpszClassName: class,
                 ..Default::default()
             });
+            // Parked off-screen with `WS_EX_NOACTIVATE` and without
+            // `WS_EX_TOPMOST`: if the parked full-screen window were
+            // activatable, minimizing the last desktop app would hand
+            // foreground focus to it and make Wallpaper Engine pause playback
+            // thinking a full-screen application took focus.
             CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 class,
                 w!("Winova Launchpad"),
                 WS_POPUP,
@@ -916,34 +924,63 @@ impl Pad {
 
         let title = c.CreateContainerVisual()?;
         let _ = root.Children()?.InsertAtTop(&title);
-        // Right-click menu: two rows, dark enough to read on any wallpaper.
-        // Arranging lives here as well as on a long press, because a mouse
-        // user reaches for the right button first and a hidden gesture is a
-        // gesture nobody finds.
+        // Unified Winova context menu matching `crate::menu` (10 px radius,
+        // 4 px outer pad, 28 px rows, left-aligned labels, live hover wash,
+        // hairline separator before the hide action).
         let menu_layer = c.CreateContainerVisual()?;
         root.Children()?.InsertAtTop(&menu_layer)?;
-        let menu_w = (186.0 * look.scale).round();
-        let menu_row = MENU_ROW * look.scale;
-        let menu_h = menu_row * 2.0;
+        let pad = (4.0 * look.scale).round();
+        let row_h = (28.0 * look.scale).round();
+        let sep_h = (9.0 * look.scale).round();
+        let menu_w = (204.0 * look.scale).round();
+        let menu_h = pad * 2.0 + row_h * 5.0 + sep_h;
         let menu_bg = rounded(
             gfx,
             menu_w,
             menu_h,
-            9.0 * look.scale,
-            rgba(26, 26, 28, 235),
-            Some(rgba(255, 255, 255, 30)),
+            10.0 * look.scale,
+            rgba(28, 30, 34, 242),
+            Some(rgba(255, 255, 255, 34)),
         )?;
         menu_layer.Children()?.InsertAtTop(&menu_bg)?;
-        let mut _menu_labels = Vec::with_capacity(2);
-        for (row, text) in [
-            (0.0, strings::text().launchpad_edit),
-            (1.0, strings::text().launchpad_hide),
-        ] {
-            let label = gfx.text_brush_sized(text, look.scale, BODY, false, Ink::Light)?;
+
+        let menu_hover = c.CreateSpriteVisual()?;
+        menu_hover.SetSize(Vector2::new(menu_w - pad * 2.0, row_h))?;
+        let hover_geom = c.CreateRoundedRectangleGeometry()?;
+        hover_geom.SetSize(Vector2::new(menu_w - pad * 2.0, row_h))?;
+        let hr = (6.0 * look.scale).round();
+        hover_geom.SetCornerRadius(Vector2::new(hr, hr))?;
+        menu_hover.SetClip(&c.CreateGeometricClipWithGeometry(&hover_geom)?)?;
+        menu_hover.SetBrush(&c.CreateColorBrushWithColor(rgba(255, 255, 255, 26))?)?;
+        menu_hover.SetIsVisible(false)?;
+        menu_layer.Children()?.InsertAtTop(&menu_hover)?;
+
+        let sep = c.CreateSpriteVisual()?;
+        sep.SetSize(Vector2::new(menu_w - pad * 4.0, 1.0))?;
+        sep.SetOffset(Vector3::new(
+            pad * 2.0,
+            pad + row_h * 4.0 + (sep_h / 2.0).floor(),
+            0.0,
+        ))?;
+        sep.SetBrush(&c.CreateColorBrushWithColor(rgba(255, 255, 255, 24))?)?;
+        menu_layer.Children()?.InsertAtTop(&sep)?;
+
+        let menu_entries: [(usize, &str); 5] = [
+            (0, "打开"),
+            (1, "以管理员身份运行"),
+            (2, "打开文件所在位置"),
+            (3, strings::text().launchpad_edit),
+            (4, strings::text().launchpad_hide),
+        ];
+        let mut _menu_labels = Vec::with_capacity(menu_entries.len());
+        let text_left = pad + (10.0 * look.scale).round();
+        for (idx, text) in menu_entries {
+            let y_top = pad + idx as f32 * row_h + if idx >= 4 { sep_h } else { 0.0 };
+            let label = gfx.text_brush_sized(text, look.scale, LABEL, false, Ink::Light)?;
             let glyph = sprite(gfx, &label)?;
             glyph.SetOffset(Vector3::new(
-                ((menu_w - label.width) / 2.0).round(),
-                (row * menu_row + ((menu_row - label.height) / 2.0)).round(),
+                text_left,
+                (y_top + (row_h - label.height) / 2.0).round(),
                 0.0,
             ))?;
             menu_layer.Children()?.InsertAtTop(&glyph)?;
@@ -1023,6 +1060,8 @@ impl Pad {
             title_box: [0.0; 4],
             menu: None,
             menu_layer,
+            menu_hover,
+            menu_hot: None,
             menu_box: [0.0; 4],
             press_spent: false,
             hidden_chip,
@@ -1705,7 +1744,8 @@ impl Pad {
     }
 
     fn set_query(&mut self, gfx: &Gfx) -> Result<()> {
-        let needle = self.query.trim().to_lowercase();
+        let raw_needle = self.query.trim();
+        let needle = raw_needle.to_lowercase();
         self.filtered = if let Some(folder_index) = self.open_folder {
             let Some(folder) = self.folders.get(folder_index) else {
                 self.open_folder = None;
@@ -1717,25 +1757,33 @@ impl Pad {
                 .copied()
                 .filter(|&index| {
                     needle.is_empty()
-                        || self
-                            .tiles
-                            .get(index)
-                            .is_some_and(|tile| tile.app.name.to_lowercase().contains(&needle))
+                        || self.tiles.get(index).is_some_and(|tile| {
+                            tile.app.name.to_lowercase().contains(&needle)
+                                || muelle_shell::search::score(&tile.app.name, raw_needle).is_some()
+                        })
                 })
                 .map(GridItem::App)
                 .collect()
         } else if needle.is_empty() {
             self.grid_items()
         } else {
-            let mut items = Vec::new();
+            let mut scored: Vec<(u32, GridItem)> = Vec::new();
             let mut seen = HashSet::new();
             for (index, tile) in self.tiles.iter().enumerate() {
-                if tile.app.name.to_lowercase().contains(&needle) && seen.insert(index) {
-                    items.push(GridItem::App(index));
+                let s = muelle_shell::search::score(&tile.app.name, raw_needle)
+                    .or_else(|| tile.app.name.to_lowercase().contains(&needle).then_some(1));
+                if let Some(rank) = s
+                    && seen.insert(index)
+                {
+                    scored.push((rank, GridItem::App(index)));
                 }
             }
+            scored.sort_by(|a, b| b.0.cmp(&a.0));
+            let mut items: Vec<GridItem> = scored.into_iter().map(|(_, it)| it).collect();
             for (folder_index, folder) in self.folders.iter().enumerate() {
-                if folder.name.to_lowercase().contains(&needle) {
+                if folder.name.to_lowercase().contains(&needle)
+                    || muelle_shell::search::score(&folder.name, raw_needle).is_some()
+                {
                     items.retain(|item| *item != GridItem::Folder(folder_index));
                     items.push(GridItem::Folder(folder_index));
                 }
@@ -1957,20 +2005,66 @@ impl Pad {
 
     fn show_menu(&mut self, item: GridItem, x: f32, y: f32) -> Result<()> {
         let (w, h) = self.size();
-        let menu_w = (186.0 * self.scale).round();
-        let menu_h = (MENU_ROW * 2.0 * self.scale).round();
+        let pad = (4.0 * self.scale).round();
+        let row_h = (28.0 * self.scale).round();
+        let sep_h = (9.0 * self.scale).round();
+        let menu_w = (204.0 * self.scale).round();
+        let menu_h = pad * 2.0 + row_h * 5.0 + sep_h;
         let edge = self.px(6.0);
         let left = (x + edge).min(w - menu_w - edge).max(edge).round();
         let top = (y + edge).min(h - menu_h - edge).max(edge).round();
         self.menu_layer.SetOffset(Vector3::new(left, top, 0.0))?;
         self.menu_layer.SetIsVisible(true)?;
+        let _ = self.menu_hover.SetIsVisible(false);
+        self.menu_hot = None;
         self.menu_box = [left, top, menu_w, menu_h];
         self.menu = Some(item);
         Ok(())
     }
 
+    fn menu_row_at(&self, x: f32, y: f32) -> Option<usize> {
+        if !inside_box(self.menu_box, x, y) {
+            return None;
+        }
+        let pad = (4.0 * self.scale).round();
+        let row_h = (28.0 * self.scale).round();
+        let sep_h = (9.0 * self.scale).round();
+        let ly = y - self.menu_box[1] - pad;
+        if ly < 0.0 {
+            return None;
+        }
+        let four_h = row_h * 4.0;
+        if ly < four_h {
+            return Some((ly / row_h).floor() as usize);
+        }
+        if ly >= four_h + sep_h && ly < four_h + sep_h + row_h {
+            return Some(4);
+        }
+        None
+    }
+
+    fn update_menu_hover(&mut self, x: f32, y: f32) {
+        let hot = self.menu_row_at(x, y);
+        if hot == self.menu_hot {
+            return;
+        }
+        self.menu_hot = hot;
+        if let Some(idx) = hot {
+            let pad = (4.0 * self.scale).round();
+            let row_h = (28.0 * self.scale).round();
+            let sep_h = (9.0 * self.scale).round();
+            let y_top = pad + idx as f32 * row_h + if idx >= 4 { sep_h } else { 0.0 };
+            let _ = self.menu_hover.SetOffset(Vector3::new(pad, y_top, 0.0));
+            let _ = self.menu_hover.SetIsVisible(true);
+        } else {
+            let _ = self.menu_hover.SetIsVisible(false);
+        }
+    }
+
     fn hide_menu(&mut self) {
         let _ = self.menu_layer.SetIsVisible(false);
+        let _ = self.menu_hover.SetIsVisible(false);
+        self.menu_hot = None;
         self.menu = None;
         self.menu_box = [0.0; 4];
     }
@@ -2617,6 +2711,9 @@ impl Pad {
                 muelle_shell::start_menu::in_front(),
                 RETURN_TO.load(Ordering::Acquire)
             );
+            // Allow focus while Launchpad is open so keyboard search and IME
+            // work; `close()` restores `WS_EX_NOACTIVATE` when parking again.
+            set_activatable(self.hwnd, true);
             SetWindowPos(
                 self.hwnd,
                 Some(HWND_TOPMOST),
@@ -2674,16 +2771,22 @@ impl Pad {
             // composition window again costs DWM a few hundred milliseconds,
             // and the launcher is supposed to appear on the key release;
             // parked, it keeps its surface and takes neither pixels nor input.
+            //
+            // Always drop out of `HWND_TOPMOST` and re-apply `WS_EX_NOACTIVATE`
+            // while parked: otherwise minimizing the last app on the desktop
+            // lets Windows auto-focus this off-screen 1920x1080 window, which
+            // makes Wallpaper Engine pause the live wallpaper.
+            set_activatable(self.hwnd, false);
             let (w, h) = self.size();
-            let (after, flags) = if launching {
-                // Out of the topmost band as well: the app being started will
-                // build its full-screen window in a moment and must not find a
-                // shell window ranked above it.
-                (Some(HWND_NOTOPMOST), SWP_NOACTIVATE)
-            } else {
-                (None, SWP_NOACTIVATE | SWP_NOZORDER)
-            };
-            let _ = SetWindowPos(self.hwnd, after, PARKED, PARKED, w as i32, h as i32, flags);
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_NOTOPMOST),
+                PARKED,
+                PARKED,
+                w as i32,
+                h as i32,
+                SWP_NOACTIVATE,
+            );
             // When an app was just launched the foreground belongs to it:
             // handing it back here takes it away from the window that is
             // still coming up, which is how a game ends up not allowed into a
@@ -2999,6 +3102,10 @@ impl Pad {
                     self.drag = Some(drag);
                     return Handled::Yes;
                 }
+                if self.menu.is_some() {
+                    self.update_menu_hover(x, y);
+                    return Handled::Yes;
+                }
                 self.hovered = self.item_at(x, y);
                 let _ = self.selection_hit();
                 Handled::Yes
@@ -3006,23 +3113,43 @@ impl Pad {
             WM_LBUTTONDOWN => {
                 self.pointer = (x, y);
                 if self.menu.is_some() {
-                    let inside = inside_box(self.menu_box, x, y);
-                    // Row 0 arranges, row 1 hides — the destructive item stays
-                    // at the bottom, where a menu's danger always lives.
-                    let row = inside.then(|| {
-                        (((y - self.menu_box[1]) / (self.menu_box[3] / 2.0)).floor() as isize)
-                            .clamp(0, 1)
-                    });
+                    let row = self.menu_row_at(x, y);
                     let item = self.menu;
                     self.hide_menu();
                     // The release that follows belongs to this press: letting
                     // it through would read as a click on empty space.
                     self.press_spent = true;
                     match (row, item) {
-                        (Some(0), _) => {
+                        (Some(0), Some(it)) => {
+                            let _ = self.activate(gfx, it);
+                        }
+                        (Some(1), Some(GridItem::App(index))) => {
+                            if let Some(tile) = self.tiles.get(index) {
+                                let id = tile.app.id.clone();
+                                let _ = crate::shell_work::dispatch(
+                                    crate::shell_work::Action::OpenAsAdmin { id },
+                                );
+                                return Handled::Close;
+                            }
+                        }
+                        (Some(2), Some(GridItem::App(index))) => {
+                            if let Some(tile) = self.tiles.get(index) {
+                                let path = tile.app.id.clone();
+                                if !path.starts_with("shell:") {
+                                    let _ = crate::shell_work::dispatch(
+                                        crate::shell_work::Action::Reveal { path },
+                                    );
+                                    return Handled::Close;
+                                }
+                            }
+                        }
+                        (Some(3), _) => {
+                            if self.open_folder.is_some() {
+                                let _ = self.close_folder(gfx);
+                            }
                             let _ = self.enter_arrange(gfx);
                         }
-                        (Some(_), Some(GridItem::App(index))) => {
+                        (Some(4), Some(GridItem::App(index))) => {
                             let _ = self.hide_app(gfx, index);
                         }
                         _ => {}
@@ -3131,7 +3258,7 @@ impl Pad {
             WM_RBUTTONDOWN if msg.lParam.0 == 0 => Handled::No,
             WM_RBUTTONDOWN => {
                 self.hide_menu();
-                if self.open_folder.is_none() && self.rename.is_none() && !self.arranging {
+                if self.rename.is_none() && !self.arranging {
                     match self.item_at(x, y) {
                         Some(item @ GridItem::App(_)) => {
                             if let Err(error) = self.show_menu(item, x, y) {
@@ -3142,7 +3269,7 @@ impl Pad {
                         // permanent button, so the two gestures that already
                         // exist — hold a tile, or right-click the background —
                         // are what the mode is reached with.
-                        None if !self.search_contains(x, y) => {
+                        None if self.open_folder.is_none() && !self.search_contains(x, y) => {
                             let _ = self.enter_arrange(gfx);
                         }
                         _ => {}
@@ -4018,6 +4145,25 @@ unsafe fn composition_string(context: HIMC, kind: IME_COMPOSITION_STRING) -> Str
             return String::new();
         }
         String::from_utf16_lossy(&buffer[..read as usize / 2])
+    }
+}
+
+/// Toggles `WS_EX_NOACTIVATE` on the Launchpad HWND so it can take keyboard
+/// focus while open, yet never gets auto-activated by Windows when the user
+/// minimizes the last normal app window on the desktop.
+unsafe fn set_activatable(hwnd: HWND, activatable: bool) {
+    // SAFETY: Our own live window on this UI thread.
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let noact = WS_EX_NOACTIVATE.0 as isize;
+        let next = if activatable {
+            style & !noact
+        } else {
+            style | noact
+        };
+        if next != style {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
     }
 }
 

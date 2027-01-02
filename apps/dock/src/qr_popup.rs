@@ -5,6 +5,7 @@
 //! shared to phone from Fileman or the Dynamic Island.
 
 use std::cell::RefCell;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use muelle_canvas::Weight;
@@ -47,6 +48,17 @@ const HEIGHT: f32 = 342.0;
 const QR_BOX: f32 = 204.0;
 const RADIUS: f32 = 22.0;
 const OUTSIDE_TIMER: usize = 1;
+/// Grace period after opening so the mouse click that summoned the QR popup
+/// (e.g. clicking "发送到手机" in Fileman or Settings) never dismisses it.
+const OUTSIDE_GRACE: Duration = Duration::from_millis(320);
+
+fn mouse_buttons_down() -> bool {
+    // SAFETY: Read-only async key state queries.
+    unsafe {
+        (GetAsyncKeyState(i32::from(VK_LBUTTON.0)) as u16 & 0x8000) != 0
+            || (GetAsyncKeyState(i32::from(VK_RBUTTON.0)) as u16 & 0x8000) != 0
+    }
+}
 
 thread_local! {
     static POPUP: RefCell<Option<QrPopup>> = const { RefCell::new(None) };
@@ -60,6 +72,8 @@ struct QrPopup {
     url: String,
     copy_hit: (f32, f32, f32, f32),
     close_hit: (f32, f32, f32, f32),
+    shown_at: Instant,
+    mouse_was_down: bool,
     _labels: Vec<LabelBrush>,
 }
 
@@ -221,6 +235,8 @@ impl QrPopup {
             url: url.to_owned(),
             copy_hit: (copy_x, btn_y, copy_x + btn_w, btn_y + btn_h),
             close_hit: (close_x, btn_y, close_x + btn_w, btn_y + btn_h),
+            shown_at: Instant::now(),
+            mouse_was_down: mouse_buttons_down(),
             _labels: labels,
         })
     }
@@ -239,11 +255,19 @@ impl Drop for QrPopup {
 unsafe extern "system" fn qr_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER if w.0 == OUTSIDE_TIMER => {
-            let pressed = unsafe {
-                GetAsyncKeyState(i32::from(VK_LBUTTON.0)) < 0
-                    || GetAsyncKeyState(i32::from(VK_RBUTTON.0)) < 0
-            };
-            if pressed {
+            let down = mouse_buttons_down();
+            let should_check = POPUP.with(|cell| {
+                if let Ok(mut g) = cell.try_borrow_mut()
+                    && let Some(p) = g.as_mut()
+                {
+                    let rising = down && !p.mouse_was_down;
+                    p.mouse_was_down = down;
+                    rising && p.shown_at.elapsed() >= OUTSIDE_GRACE
+                } else {
+                    false
+                }
+            });
+            if should_check {
                 let mut pt = POINT::default();
                 let mut rect = RECT::default();
                 if unsafe { GetCursorPos(&raw mut pt) }.is_ok()

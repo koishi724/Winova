@@ -78,6 +78,152 @@ pub enum Action {
     Unpin {
         id: String,
     },
+    /// Enumerates a shell context menu inside the disposable worker process
+    /// and prints a pure-JSON `Vec<ShellMenuNode>` on stdout. No third-party
+    /// `IContextMenu` DLL is ever loaded into `winova.exe` for this.
+    ShellMenuQuery {
+        parsings: Vec<String>,
+    },
+    /// Invokes a menu command id inside a disposable worker process (re-opens
+    /// `IContextMenu` with `QueryContextMenu` so command ids match, then invokes).
+    ShellMenuInvoke {
+        parsings: Vec<String>,
+        id: u32,
+    },
+    /// Runs the native shell context menu modal loop (`TrackPopupMenu`) inside
+    /// the worker and executes the chosen verb there. Blocks the caller's
+    /// worker thread until the menu is dismissed; a crashing shell extension
+    /// DLL can only kill the worker, never `winova.exe`.
+    ShellMenuTrack {
+        parsings: Vec<String>,
+        x: i32,
+        y: i32,
+        owner: isize,
+    },
+}
+
+/// Pure-data JSON mirror of `win_context_menu::MenuItem` so shell menu trees
+/// cross the `--shell-worker` stdout pipe without any COM pointers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellMenuNode {
+    pub id: u32,
+    pub label: String,
+    pub label_raw: String,
+    pub command_string: Option<String>,
+    pub is_separator: bool,
+    pub is_disabled: bool,
+    pub is_checked: bool,
+    pub is_owner_draw: bool,
+    pub is_default: bool,
+    pub submenu: Option<Vec<ShellMenuNode>>,
+}
+
+impl From<&win_context_menu::MenuItem> for ShellMenuNode {
+    fn from(m: &win_context_menu::MenuItem) -> Self {
+        Self {
+            id: m.id,
+            label: m.label.clone(),
+            label_raw: m.label_raw.clone(),
+            command_string: m.command_string.clone(),
+            is_separator: m.is_separator,
+            is_disabled: m.is_disabled,
+            is_checked: m.is_checked,
+            is_owner_draw: m.is_owner_draw,
+            is_default: m.is_default,
+            submenu: m
+                .submenu
+                .as_ref()
+                .map(|kids| kids.iter().map(ShellMenuNode::from).collect()),
+        }
+    }
+}
+
+impl ShellMenuNode {
+    pub fn to_menu_item(&self) -> win_context_menu::MenuItem {
+        win_context_menu::MenuItem {
+            id: self.id,
+            label: self.label.clone(),
+            label_raw: self.label_raw.clone(),
+            command_string: self.command_string.clone(),
+            is_separator: self.is_separator,
+            is_disabled: self.is_disabled,
+            is_checked: self.is_checked,
+            is_owner_draw: self.is_owner_draw,
+            is_default: self.is_default,
+            submenu: self
+                .submenu
+                .as_ref()
+                .map(|kids| kids.iter().map(ShellMenuNode::to_menu_item).collect()),
+        }
+    }
+}
+
+fn shell_menu_items(parsings: &[String]) -> Result<win_context_menu::ShellItems> {
+    if parsings.is_empty() {
+        let (user, _) = crate::desktop_shell::desktop_dirs()?;
+        win_context_menu::ShellItems::folder_background(&user)
+            .map_err(|e| anyhow::anyhow!("desktop folder background menu: {e}"))
+    } else {
+        win_context_menu::ShellItems::from_paths(parsings)
+            .map_err(|e| anyhow::anyhow!("shell items for {} paths: {e}", parsings.len()))
+    }
+}
+
+/// Host-side helper: runs `ShellMenuTrack` in a child process and waits for
+/// the menu loop to finish (no 30 s timeout, so leaving the menu open is fine).
+pub fn run_shell_menu_modal(parsings: &[String], x: i32, y: i32, owner: isize) -> Result<()> {
+    start_helper(Action::ShellMenuTrack {
+        parsings: parsings.to_vec(),
+        x,
+        y,
+        owner,
+    })
+}
+
+/// Host-side helper: queries a shell menu tree as pure JSON in a child process
+/// with a bounded wait. Kills the child on timeout so a hung extension cannot
+/// wedge the dock's caller thread forever.
+pub fn query_shell_menu(parsings: &[String]) -> Result<Vec<ShellMenuNode>> {
+    let action = Action::ShellMenuQuery {
+        parsings: parsings.to_vec(),
+    };
+    let input = serde_json::to_vec(&action)?;
+    if input.len() as u64 > MAX_REQUEST_BYTES {
+        bail!("menu query request too large");
+    }
+    let mut child = Command::new(env::current_exe()?)
+        .arg(FLAG)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .context("no se pudo iniciar el auxiliar de menú")?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(&input)?;
+    }
+    let mut stdout = child.stdout.take().context("child stdout missing")?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        use std::io::Read as _;
+        let _ = (&mut stdout).take(16 * 1024 * 1024).read_to_end(&mut bytes);
+        let _ = tx.send(bytes);
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(20)) {
+        Ok(bytes) => {
+            let status = child.wait()?;
+            if !status.success() {
+                bail!("menu query helper exited with {status}");
+            }
+            Ok(serde_json::from_slice(&bytes)?)
+        }
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("menu query helper timed out or crashed");
+        }
+    }
 }
 
 impl Action {
@@ -105,7 +251,52 @@ impl Action {
     }
 
     fn run(self) -> Result<()> {
-        // The helper owns the native progress/confirmation windows. Making
+        match self {
+            Self::ShellMenuQuery { parsings } => {
+                let items = shell_menu_items(&parsings)?;
+                let live = win_context_menu::LiveMenu::open(items, false)
+                    .map_err(|e| anyhow::anyhow!("LiveMenu::open: {e}"))?;
+                let nodes: Vec<ShellMenuNode> =
+                    live.items().iter().map(ShellMenuNode::from).collect();
+                let bytes = serde_json::to_vec(&nodes)?;
+                use std::io::Write as _;
+                let mut out = std::io::stdout().lock();
+                out.write_all(&bytes)?;
+                out.flush()?;
+                return Ok(());
+            }
+            Self::ShellMenuInvoke { parsings, id } => {
+                let items = shell_menu_items(&parsings)?;
+                let live = win_context_menu::LiveMenu::open(items, false)
+                    .map_err(|e| anyhow::anyhow!("LiveMenu::open: {e}"))?;
+                live.invoke(id, None)
+                    .map_err(|e| anyhow::anyhow!("invoke menu id {id}: {e}"))?;
+                return Ok(());
+            }
+            Self::ShellMenuTrack {
+                parsings,
+                x,
+                y,
+                owner,
+            } => {
+                let items = shell_menu_items(&parsings)?;
+                let mut builder = win_context_menu::ContextMenu::new(items)
+                    .map_err(|e| anyhow::anyhow!("ContextMenu::new: {e}"))?;
+                if owner != 0 {
+                    builder = builder.owner(owner);
+                }
+                if let Ok(Some(selected)) = builder.show_at(x, y) {
+                    selected
+                        .execute()
+                        .map_err(|e| anyhow::anyhow!("execute selected menu item: {e}"))?;
+                }
+                return Ok(());
+            }
+            other => other.run_non_menu(),
+        }
+    }
+
+    fn run_non_menu(self) -> Result<()> {
         // the dock their owner would disable its input during long operations;
         // an *ownerless* dialog never comes forward, so it gets a topmost
         // window of this process to own it (see `desktop_shell::dialog_owner`).
@@ -162,6 +353,7 @@ impl Action {
             Self::Unpin { id } => {
                 let _ = unpin_from_taskbar(&id);
             }
+            _ => bail!("menu action dispatched outside menu handler"),
         }
         Ok(())
     }
@@ -415,6 +607,57 @@ mod tests {
                 .launch_timeout_ms()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn shell_menu_actions_roundtrip_json_and_skip_deadlines() -> Result<()> {
+        let track = Action::ShellMenuTrack {
+            parsings: vec![],
+            x: 10,
+            y: 20,
+            owner: 0,
+        };
+        assert!(track.launch_timeout_ms().is_none());
+        let invoke = Action::ShellMenuInvoke {
+            parsings: vec!["C:\\a.txt".into()],
+            id: 7,
+        };
+        let bytes = serde_json::to_vec(&invoke)?;
+        let parsed = read_action(bytes.as_slice())?;
+        assert!(matches!(parsed, Action::ShellMenuInvoke { id: 7, .. }));
+        Ok(())
+    }
+
+    #[test]
+    fn shell_menu_nodes_convert_preserving_hierarchy_and_flags() {
+        let node = ShellMenuNode {
+            id: 3,
+            label: "Open".into(),
+            label_raw: "&Open".into(),
+            command_string: Some("open".into()),
+            is_separator: false,
+            is_disabled: true,
+            is_checked: true,
+            is_owner_draw: false,
+            is_default: true,
+            submenu: Some(vec![ShellMenuNode {
+                id: 4,
+                label: "Sub".into(),
+                label_raw: "Sub".into(),
+                command_string: None,
+                is_separator: false,
+                is_disabled: false,
+                is_checked: false,
+                is_owner_draw: false,
+                is_default: false,
+                submenu: None,
+            }]),
+        };
+        let item = node.to_menu_item();
+        let back = ShellMenuNode::from(&item);
+        assert_eq!(back, node);
+        let json = serde_json::to_string(&node).unwrap();
+        assert_eq!(serde_json::from_str::<ShellMenuNode>(&json).unwrap(), node);
     }
 
     #[test]

@@ -28,6 +28,7 @@ mod drop;
 mod effects;
 mod ext_runtime;
 mod file_manager;
+mod file_shelf;
 mod flight;
 mod glass;
 mod gfx;

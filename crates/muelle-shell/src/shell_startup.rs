@@ -666,6 +666,127 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
+// ---------------------------------------------------------------------------
+// Login-shell Startup folder proxy (`run_user_startup_items`)
+// ---------------------------------------------------------------------------
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn ProcessIdToSessionId(dwprocessid: u32, psessionid: *mut u32) -> i32;
+}
+
+/// Pure filter for Startup folder entries: `.lnk`/`.exe`/`.bat`/`.cmd` only,
+/// skipping `desktop.ini`, directories, and Winova itself.
+fn is_startup_candidate(path: &Path, current_exe: &Path) -> bool {
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy()) else {
+        return false;
+    };
+    if name.eq_ignore_ascii_case("desktop.ini") {
+        return false;
+    }
+    let Some(ext) = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()) else {
+        return false;
+    };
+    if !matches!(ext.as_str(), "lnk" | "exe" | "bat" | "cmd") {
+        return false;
+    }
+    if name.eq_ignore_ascii_case("winova.exe") || path == current_exe {
+        return false;
+    }
+    !path.is_dir()
+}
+
+fn startup_dir(file: &windows::core::GUID) -> Option<PathBuf> {
+    unsafe {
+        let pw = windows::Win32::UI::Shell::SHGetKnownFolderPath(file, Default::default(), None).ok()?;
+        if pw.0.is_null() {
+            return None;
+        }
+        let path = pw.to_string().ok().map(PathBuf::from);
+        windows::Win32::System::Com::CoTaskMemFree(Some(pw.0 as *const core::ffi::c_void));
+        path
+    }
+}
+
+/// Runs user Startup shortcuts/programs when Winova is the login shell
+/// (`!explorer_running()`). Guarded by both a session named mutex and a
+/// per-session marker file so restarting Winova never relaunches user items.
+/// Returns the number of items successfully handed to `ShellExecuteW`.
+pub fn run_user_startup_items() -> usize {
+    if explorer_running() {
+        return 0;
+    }
+    // SAFETY: Named local mutex prevents concurrent double execution inside
+    // overlapping processes; handle intentionally lives for the process.
+    unsafe {
+        use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+        use windows::Win32::System::Threading::CreateMutexW;
+        match CreateMutexW(None, true, w!("Local\\WinovaStartupRan")) {
+            Ok(h) if GetLastError() != ERROR_ALREADY_EXISTS => {
+                let _ = Box::leak(Box::new(h));
+            }
+            _ => return 0,
+        }
+    }
+
+    let mut session_id = 0u32;
+    let pid = std::process::id();
+    // SAFETY: Plain Win32 query writing one u32.
+    let marker = unsafe {
+        if ProcessIdToSessionId(pid, &mut session_id) != 0 {
+            env::temp_dir().join(format!("winova-startup-{session_id}.done"))
+        } else {
+            env::temp_dir().join(format!("winova-startup-pid-{pid}.done"))
+        }
+    };
+    if marker.exists() {
+        return 0;
+    }
+
+    let current_exe = env::current_exe().unwrap_or_default();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for id in [
+        &windows::Win32::UI::Shell::FOLDERID_Startup,
+        &windows::Win32::UI::Shell::FOLDERID_CommonStartup,
+    ] {
+        let Some(dir) = startup_dir(id) else {
+            continue;
+        };
+        if let Ok(entries) = fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if is_startup_candidate(&p, &current_exe) {
+                    candidates.push(p);
+                }
+            }
+        }
+    }
+    candidates.sort();
+    candidates.dedup();
+
+    let mut launched = 0usize;
+    for path in candidates {
+        let wide: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().chain(Some(0)).collect();
+        let verb: Vec<u16> = "open\0".encode_utf16().collect();
+        // SAFETY: NUL-terminated UTF-16 buffers live across the call; ShellExecuteW is async.
+        let hinst = unsafe {
+            windows::Win32::UI::Shell::ShellExecuteW(
+                None,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(wide.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+            )
+        };
+        if hinst.0 as usize > 32 {
+            launched += 1;
+        }
+    }
+    let _ = fs::write(&marker, format!("launched={launched}\n"));
+    launched
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -848,6 +969,20 @@ mod tests {
         assert!(matches("\"C:\\Winova\\winova.exe\"", "c:\\winova\\WINOVA.EXE"));
         assert!(!matches("explorer.exe", "C:\\Winova\\winova.exe"));
         assert!(!matches("", ""));
+    }
+
+    #[test]
+    fn startup_candidates_accept_launchables_and_skip_desktop_ini_and_self() {
+        let cur = PathBuf::from(r"C:\Winova\winova.exe");
+        assert!(is_startup_candidate(Path::new(r"C:\Startup\WeChat.lnk"), &cur));
+        assert!(is_startup_candidate(Path::new(r"C:\Startup\tool.EXE"), &cur));
+        assert!(is_startup_candidate(Path::new(r"C:\Startup\run.bat"), &cur));
+        assert!(is_startup_candidate(Path::new(r"C:\Startup\run.cmd"), &cur));
+        assert!(!is_startup_candidate(Path::new(r"C:\Startup\desktop.ini"), &cur));
+        assert!(!is_startup_candidate(Path::new(r"C:\Startup\readme.txt"), &cur));
+        assert!(!is_startup_candidate(Path::new(r"C:\Startup\note"), &cur));
+        assert!(!is_startup_candidate(Path::new(r"C:\Winova\winova.exe"), &cur));
+        assert!(!is_startup_candidate(Path::new(r"D:\Other\winova.exe"), &cur));
     }
 
     #[test]

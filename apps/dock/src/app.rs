@@ -369,7 +369,7 @@ const TRAY_REANNOUNCE_MS: u32 = 1_500;
 /// window and never touches another process.
 const RECONCILE_TIMER: usize = 16;
 const RECONCILE_MS: u32 = 1_500;
-const TRAY_MENU_POLL_MS: u32 = 200;
+const TRAY_MENU_POLL_MS: u32 = 50;
 /// Grace period for slow Electron/Tauri menus (e.g. ~260 ms cold spawn) to
 /// appear before the bar restores topmost when no popup has appeared yet.
 const TRAY_MENU_GRACE_MS: u64 = 450;
@@ -510,6 +510,8 @@ struct TrayMenuWatch {
     pre_visible: Vec<isize>,
     started_ms: u64,
     seen_popup: bool,
+    /// Previous tick's mouse-button state for rising-edge outside clicks.
+    mouse_was_down: bool,
 }
 
 static TRAY_MENU_DEADLINE: AtomicIsize = AtomicIsize::new(0);
@@ -5340,6 +5342,10 @@ impl App {
             self.config.phone_sync.enabled,
             self.config.phone_sync.port,
         );
+        crate::file_shelf::sync_phone_config(
+            self.config.phone_sync.enabled,
+            self.config.phone_sync.port,
+        );
         crate::sidecars::sync(&self.config);
         self.update_menu_bar_app()?;
         self.calm_windows();
@@ -5758,7 +5764,12 @@ impl App {
         // A minimize parks the window manager's foreground on one of the dock's
         // own windows: there is no taskbar here to hold it. That is not the
         // user leaving, so it must not cancel the flight it just started.
-        let foreground = if shell_window(foreground) {
+        // Likewise for any window that is not a tracked app window (desktop,
+        // wallpaper host, tray popups): once the parked Launchpad stopped
+        // taking focus, the foreground lands on those after a minimize.
+        let foreground = if shell_window(foreground)
+            || !self.windows.iter().any(|window| window.hwnd == foreground)
+        {
             0
         } else {
             foreground
@@ -6599,15 +6610,6 @@ impl App {
                 muelle_shell::system::remember_typed_window(hwnd);
             }
         }
-        let mut stale_stages = Vec::new();
-        self.flights.retain(|flight| {
-            let keep = flight.is_current(foreground);
-            if !keep {
-                stale_stages.push(flight.stage());
-            }
-            keep
-        });
-        self.free_stages.extend(stale_stages);
         // The app roster can stay identical while its windows change z-order.
         // Refresh their order so the next dock activation selects the actual
         // most recently used window rather than a stale group leader.
@@ -6622,6 +6624,25 @@ impl App {
         // until some unrelated change forced a full pass. Everything below the
         // roster is what actually draws, so it is brought in line right here.
         self.windows = fold_fileman(self.tracker.list());
+        // Only a real app window in front means the user left: a minimize
+        // hands focus to the desktop or a shell host, which must not cancel
+        // the genie that just started.
+        let flight_foreground = if shell_window(foreground)
+            || !self.windows.iter().any(|window| window.hwnd == foreground)
+        {
+            0
+        } else {
+            foreground
+        };
+        let mut stale_stages = Vec::new();
+        self.flights.retain(|flight| {
+            let keep = flight.is_current(flight_foreground);
+            if !keep {
+                stale_stages.push(flight.stage());
+            }
+            keep
+        });
+        self.free_stages.extend(stale_stages);
         self.reconcile_roster()?;
         self.update_fullscreen()
     }
@@ -7036,6 +7057,7 @@ pub fn menu_bar_right_clicked(x: f32, y: f32) {
                 pre_visible,
                 started_ms: now,
                 seen_popup: false,
+                mouse_was_down: false,
             });
             host.activate(&key, windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP);
             // SAFETY: Our own window; one timer on this thread.
@@ -8046,6 +8068,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
                 if up && let Some(watch) = &mut app.tray_menu_watch {
                     watch.seen_popup = true;
                 }
+                // Outside click while the app's menu is up: dismiss it
+                // (apps that never gain the foreground cannot do it
+                // themselves). Sampled every tick for a clean rising edge.
+                if let Some(watch) = &mut app.tray_menu_watch {
+                    let armed = watch.seen_popup && now.saturating_sub(watch.started_ms) > 150;
+                    if tracker::cancel_tray_popup_on_outside_click(
+                        watch.pid,
+                        &watch.pre_visible,
+                        armed,
+                        &mut watch.mouse_was_down,
+                    ) {
+                        trace_genie("tray menu: outside click, WM_CANCELMODE/WA_INACTIVE sent");
+                    }
+                }
                 let in_grace = app.tray_menu_watch.as_ref().is_some_and(|w| {
                     !w.seen_popup && now.saturating_sub(w.started_ms) < TRAY_MENU_GRACE_MS
                 });
@@ -8215,6 +8251,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         WM_ENDSESSION if w.0 != 0 => {
             // Normal Windows shutdown, restart, or sign-out: mark intentional
             // quit and discard the crash-recovery clipboard snapshot.
+            crate::file_shelf::stop();
             crate::sidecars::stop_all();
             crate::screen_time::flush_now();
             mark_intentional_quit();
@@ -8223,6 +8260,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             return unsafe { DefWindowProcW(hwnd, msg, w, l) };
         }
         WM_DESTROY => {
+            crate::file_shelf::stop();
             crate::sidecars::stop_all();
             // Hand the screen back before exiting: with no Explorer around
             // nothing would republish the full work area, and maximized windows
@@ -9021,8 +9059,25 @@ pub fn run() -> Result<()> {
         ) {
             eprintln!("winova: dynamic island: {error:#}");
         }
+        if let Err(error) = crate::file_shelf::start(
+            &hud_gfx,
+            app.config.phone_sync.enabled,
+            app.config.phone_sync.port,
+        ) {
+            eprintln!("winova: file shelf: {error:#}");
+        }
         crate::sidecars::sync(&app.config);
         crate::ext_runtime::sync(app.config.extensions_enabled, app.config.dark);
+        // When Winova is the login shell (no explorer.exe), launch the user's
+        // Startup folder entries once per Windows session without blocking UI.
+        if std::env::var_os("WINOVA_SKIP_STARTUP").is_none() {
+            std::thread::spawn(|| {
+                let launched = muelle_shell::shell_startup::run_user_startup_items();
+                if launched > 0 {
+                    eprintln!("winova: launched {launched} user startup item(s)");
+                }
+            });
+        }
         let _ = windows::Win32::System::RemoteDesktop::WTSRegisterSessionNotification(
             input,
             windows::Win32::System::RemoteDesktop::NOTIFY_FOR_THIS_SESSION,

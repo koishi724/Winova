@@ -1,11 +1,14 @@
 {
-  "id": "dev.winova.hello-widget",
+  "id": "winova.example.hello",
   "name": "Hello Winova",
   "version": "0.1.0",
   "abi": 1,
   "min_shell": "0.1.9",
   "entry": "main.py",
   "args": [],
+  "category": "widget",
+  "tags": ["示例", "桌面小组件"],
+  "homepage": "https://github.com/koishi724/Winova",
   "description": "零依赖 Python 示例扩展：演示桌面小组件渲染、点击触发灵动岛推送、Win+S 搜索命令与 KV 持久化存储。",
   "surfaces": [
     {

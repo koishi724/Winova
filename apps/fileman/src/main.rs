@@ -192,6 +192,9 @@ const CREATE_SHORTCUT_ID: u32 = 38;
 const SHARE_PHONE_ID: u32 = 39;
 /// 「智能整理与重命名」右键项（空白处与多选菜单均可用）。
 const ORGANIZE_ID: u32 = 40;
+const ZIP_COMPRESS_ID: u32 = 41;
+const ZIP_EXTRACT_HERE_ID: u32 = 42;
+const ZIP_EXTRACT_FOLDER_ID: u32 = 43;
 /// 后台按需子进程（winova-ai / winova-drop HTTP）结果到达唤醒消息。
 const WM_APP_SIDEWORK: u32 = 0x8004;
 /// Maximum number of undoable filesystem actions kept per window.
@@ -564,6 +567,9 @@ enum SideJobEvent {
     SharePhone {
         result: std::result::Result<String, String>,
     },
+    Archive {
+        message: String,
+    },
 }
 
 /// 「改前 → 改后」对比确认浮层的界面状态。
@@ -704,6 +710,7 @@ struct App {
     path_copied_at: Option<Instant>,
     /// Whether hidden files (`FILE_ATTRIBUTE_HIDDEN`) are shown in normal folders.
     show_hidden: bool,
+    inbox_filter: model::InboxFilter,
     crumbs: Vec<Crumb>,
     history: Vec<PathBuf>,
     position: usize,
@@ -951,6 +958,7 @@ impl App {
             sidebar_menu_pin: None,
             path_copied_at: None,
             show_hidden: false,
+            inbox_filter: model::InboxFilter::default(),
             crumbs: Vec::new(),
             history: vec![directory],
             position: 0,
@@ -1120,7 +1128,11 @@ impl App {
     fn layout(&self) -> Layout {
         // The bin and Recents have no folder hierarchy to stack — one flat
         // list of records — so they are drawn as a list even in column view.
-        let view = if self.is_bin() || self.is_recents() {
+        // Inbox is a flat aggregate too, but supports both List and Grid.
+        let view = if self.is_bin()
+            || self.is_recents()
+            || (self.is_inbox() && self.view == View::Column)
+        {
             View::List
         } else {
             self.view
@@ -1137,6 +1149,8 @@ impl App {
             view,
             tabs: self.tabs.len(),
             columns: visible,
+            inbox: self.is_inbox(),
+            inbox_filter: self.inbox_filter.index(),
         }
     }
 
@@ -1297,6 +1311,7 @@ impl App {
         self.searching = false;
         self.renaming = None;
         self.selection.clear();
+        self.inbox_filter = model::InboxFilter::default();
         self.thumbs.clear();
         self.thumb_pending.clear();
         self.scroll.jump_to(0.0);
@@ -1341,11 +1356,12 @@ impl App {
         self.levels_for = None;
         let bin = self.is_bin();
         let recents = self.is_recents();
+        let inbox = self.is_inbox();
         // An archive is a folder this window reads itself (see `archive`), not
         // one `read_dir` can answer for.
         let inside = archive::archive_of(&self.directory);
         let readable =
-            bin || recents || inside.is_some() || std::fs::read_dir(&self.directory).is_ok();
+            bin || recents || inbox || inside.is_some() || std::fs::read_dir(&self.directory).is_ok();
         self.all = if !readable {
             Vec::new()
         } else if bin {
@@ -1356,6 +1372,9 @@ impl App {
         } else if recents {
             self.bin.clear();
             model::read_recents()
+        } else if inbox {
+            self.bin.clear();
+            model::read_inbox(self.inbox_filter)
         } else if let Some((archive, inner)) = &inside {
             self.bin.clear();
             archive::read_archive(archive, inner)
@@ -1364,8 +1383,9 @@ impl App {
             read_folder(&self.directory)
         };
         // The bin and Recents arrive newest-first; sorting them by name would
-        // hide the one thing their order is for.
-        if !bin && !recents {
+        // hide the one thing their order is for. Inbox also arrives in its
+        // filter's natural order (size/mtime desc); header clicks sort `all`.
+        if !bin && !recents && !inbox {
             sort(&mut self.all, self.sort, self.ascending);
         }
         self.entries = self.narrowed();
@@ -1403,7 +1423,7 @@ impl App {
         self.bin_watch = None;
         // Recents and archives are virtual/read-only views with no single
         // directory handle to watch.
-        if self.is_recents() || archive::archive_of(&self.directory).is_some() {
+        if self.is_recents() || self.is_inbox() || archive::archive_of(&self.directory).is_some() {
             self.watcher = None;
             return;
         }
@@ -1423,6 +1443,11 @@ impl App {
             self.dirty = true;
             return true;
         }
+        if self.is_inbox() {
+            self.texts.right = "暂存与大文件是聚合视图；可直接删除/移动/重命名文件，新建与粘贴请到实际文件夹".into();
+            self.dirty = true;
+            return true;
+        }
         if archive::archive_of(&self.directory).is_none() {
             return false;
         }
@@ -1436,6 +1461,9 @@ impl App {
     fn place_text(&self) -> String {
         if self.is_recents() {
             return "最近使用的项目".into();
+        }
+        if self.is_inbox() {
+            return "暂存与大文件（桌面 + 下载聚合）".into();
         }
         match archive::archive_of(&self.directory) {
             Some((archive, inner)) if !inner.is_empty() => {
@@ -1453,6 +1481,18 @@ impl App {
     /// Whether the window is showing the virtual "最近使用" (Recents) view.
     fn is_recents(&self) -> bool {
         model::is_recents(&self.directory)
+    }
+
+    /// Whether the window is showing the virtual "暂存与大文件" (Inbox) view.
+    fn is_inbox(&self) -> bool {
+        model::is_inbox(&self.directory)
+    }
+
+    fn set_inbox_filter(&mut self, filter: model::InboxFilter) {
+        self.inbox_filter = filter;
+        self.scroll.jump_to(0.0);
+        self.reload();
+        self.dirty = true;
     }
 
     /// Selects `name` in the listing that is already loaded.
@@ -1725,6 +1765,8 @@ impl App {
         };
         self.texts.right = if self.is_recents() {
             "按最近打开排序".into()
+        } else if self.is_inbox() {
+            format!("桌面 + 下载 · 筛选：{}", model::InboxFilter::LABELS[self.inbox_filter.index()])
         } else {
             self.directory
                 .ancestors()
@@ -1749,7 +1791,7 @@ impl App {
             .focus()
             .and_then(|index| self.entries.get(index))
             .map(|entry| {
-                let place = if self.is_recents() {
+                let place = if self.is_recents() || self.is_inbox() {
                     entry
                         .path
                         .parent()
@@ -1782,6 +1824,10 @@ impl App {
             None if self.entries.is_empty() && self.is_recents() => {
                 self.texts.notice_title = "暂无最近使用的项目".into();
                 self.texts.notice_detail = "打开过的文件和文档会按时间列在这里".into();
+            }
+            None if self.entries.is_empty() && self.is_inbox() => {
+                self.texts.notice_title = "没有符合条件的文件".into();
+                self.texts.notice_detail = "桌面与下载两层以内的散落文件会按筛选条件聚合在这里".into();
             }
             None if self.entries.is_empty() => {
                 self.texts.notice_title = "此文件夹为空".into();
@@ -1816,7 +1862,7 @@ impl App {
         // The bin is flat and the list/grid views show one folder: neither has
         // levels, and keeping stale ones around is how they leak into the view
         // later.
-        if self.view != View::Column || self.is_bin() || self.is_recents() {
+        if self.view != View::Column || self.is_bin() || self.is_recents() || self.is_inbox() {
             self.columns.clear();
             return;
         }
@@ -1916,7 +1962,7 @@ impl App {
     fn up(&mut self) {
         // The bin and Recents are virtual lists: there is no parent folder to
         // climb to, so Up returns to the home folder.
-        if self.is_bin() || self.is_recents() {
+        if self.is_bin() || self.is_recents() || self.is_inbox() {
             self.navigate(self.home.clone());
             return;
         }
@@ -2192,7 +2238,8 @@ impl App {
     /// The same, into `folder`: a drag can aim at a folder row rather than at
     /// the one on screen, and that row is where the files have to land.
     fn begin_transfer_to(&mut self, paths: Vec<PathBuf>, cut: bool, folder: PathBuf) {
-        if paths.is_empty() || self.read_only_place() {
+        let src_ok = !self.is_inbox() || folder.is_dir();
+        if paths.is_empty() || !src_ok || (self.read_only_place() && !self.is_inbox()) {
             return;
         }
         // Dropping a folder onto itself is not a question anyone asked; the
@@ -2412,7 +2459,10 @@ impl App {
     }
 
     fn delete(&mut self) {
-        if self.read_only_place() {
+        // In Inbox, Delete moves the selected real files (which live on
+        // Desktop/Downloads) to the Recycle Bin, with undo. Only writing
+        // *into* the virtual pseudo-folder itself is refused.
+        if !self.is_inbox() && self.read_only_place() {
             return;
         }
         if self.is_bin() {
@@ -2558,7 +2608,7 @@ impl App {
                     error_msg = Some("撤回失败：文件已不存在".into());
                 } else if from.exists() {
                     error_msg = Some("撤回失败：原名称已被占用".into());
-                } else if let Err(error) = std::fs::rename(&to, &from) {
+                } else if let Err(error) = std::fs::rename(model::long_path(&to), model::long_path(&from)) {
                     error_msg = Some(format!("撤回重命名失败：{error}"));
                 } else {
                     focus_after = Some(from);
@@ -2579,7 +2629,7 @@ impl App {
                         error_msg = Some("撤回移动失败：原文件夹已不存在".into());
                         continue;
                     }
-                    let moved = if std::fs::rename(&dst, &src).is_ok() {
+                    let moved = if std::fs::rename(model::long_path(&dst), model::long_path(&src)).is_ok() {
                         Ok(())
                     } else if dst.file_name() == src.file_name() {
                         transfer(self.hwnd, FO_MOVE, std::slice::from_ref(&dst), parent)
@@ -2782,8 +2832,82 @@ impl App {
                     }
                     self.dirty = true;
                 }
+                SideJobEvent::Archive { message } => {
+                    self.reload();
+                    self.texts.right = message;
+                    self.dirty = true;
+                }
             }
         }
+    }
+
+    /// Runs ZIP extract or compress entirely on a worker thread and posts a
+    /// `WM_APP_SIDEWORK` wake-up so the UI thread never blocks on disk I/O.
+    fn run_zip_task(&mut self, kind: u32) {
+        let sel = self.selected_paths();
+        let dest_dir = self.directory.clone();
+        self.texts.right = match kind {
+            ZIP_EXTRACT_HERE_ID | ZIP_EXTRACT_FOLDER_ID => "正在解压 ZIP…".into(),
+            _ => "正在压缩为 ZIP…".into(),
+        };
+        self.dirty = true;
+        let tx = self.sidejob_tx.clone();
+        let wake = self.hwnd.0 as usize;
+        thread::spawn(move || {
+            let result: std::result::Result<String, String> = match kind {
+                ZIP_EXTRACT_HERE_ID | ZIP_EXTRACT_FOLDER_ID => {
+                    if let Some(zip_path) = sel.first().cloned() {
+                        let target = if kind == ZIP_EXTRACT_FOLDER_ID {
+                            let stem = zip_path
+                                .file_stem()
+                                .map(|s| s.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "extracted".to_owned());
+                            dest_dir.join(stem)
+                        } else {
+                            dest_dir.clone()
+                        };
+                        match archive::extract_zip(&zip_path, &target) {
+                            Ok(n) => Ok(format!("已解压 {n} 个文件到 {}", target.display())),
+                            Err(e) => Err(format!("解压失败：{e}")),
+                        }
+                    } else {
+                        Err("请先选择一个 .zip 文件".to_owned())
+                    }
+                }
+                _ => {
+                    let out_dir = if dest_dir.is_dir() {
+                        dest_dir.clone()
+                    } else {
+                        sel.first()
+                            .and_then(|p| p.parent().map(Path::to_path_buf))
+                            .unwrap_or(dest_dir.clone())
+                    };
+                    let base = sel
+                        .first()
+                        .and_then(|p| p.file_stem())
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "归档".to_owned());
+                    match archive::compress_to_zip_with_path(&sel, &out_dir.join(format!("{base}.zip"))) {
+                        Ok((path, n)) => Ok(format!(
+                            "已压缩 {n} 个文件到 {}",
+                            path.file_name().map(|s| s.to_string_lossy()).unwrap_or_default()
+                        )),
+                        Err(e) => Err(format!("压缩失败：{e}")),
+                    }
+                }
+            };
+            let msg = result.unwrap_or_else(|e| e);
+            let _ = tx.send(SideJobEvent::Archive { message: msg });
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(wake as *mut core::ffi::c_void)),
+                    WM_APP_SIDEWORK,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        });
     }
 
     fn scroll_preview(&mut self, delta: isize) {
@@ -2886,7 +3010,7 @@ impl App {
 
     fn commit_rename(&mut self) {
         self.rename_drag = None;
-        if self.read_only_place() {
+        if !self.is_inbox() && self.read_only_place() {
             self.renaming = None;
             self.dirty = true;
             return;
@@ -2932,7 +3056,7 @@ impl App {
             self.dirty = true;
             return;
         }
-        match std::fs::rename(&from, &target) {
+        match std::fs::rename(model::long_path(&from), model::long_path(&target)) {
             Ok(()) => {
                 self.push_undo(UndoOp::Rename {
                     from,
@@ -3474,6 +3598,7 @@ impl App {
         }
         if !self.is_bin()
             && !self.is_recents()
+            && !self.is_inbox()
             && archive::archive_of(&self.directory).is_none()
             && self.directory.is_dir()
         {
@@ -3541,7 +3666,7 @@ impl App {
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
                 .join("\r\n")
-        } else if !self.is_bin() && !self.is_recents() {
+        } else if !self.is_bin() && !self.is_recents() && !self.is_inbox() {
             self.directory.to_string_lossy().into_owned()
         } else {
             return;
@@ -3635,8 +3760,14 @@ impl App {
                 row(14, "刷新", Some("F"), true),
             ];
         }
-        let can_copy_path = selected || !self.is_recents();
-        let writable = !self.is_recents() && archive::archive_of(&self.directory).is_none();
+        let can_copy_path = selected || (!self.is_recents() && !self.is_inbox());
+        // Writing into the virtual directory (paste / new folder / terminal)
+        // stays disabled in Inbox; file-level Cut/Rename/Delete work on the
+        // real underlying files.
+        let writable = !self.is_recents()
+            && !self.is_inbox()
+            && archive::archive_of(&self.directory).is_none();
+        let file_edit = !self.is_recents() && (writable || self.is_inbox());
         let mut rows = vec![
             row(0, "打开", None, selected),
             row(1, "打开方式…", None, selected),
@@ -3644,7 +3775,7 @@ impl App {
             Row::separator(),
             row(3, "复制", Some("C"), selected),
             row(COPY_PATH_ID, "复制路径", Some("⇧C"), can_copy_path),
-            row(4, "剪切", Some("X"), selected && writable),
+            row(4, "剪切", Some("X"), selected && file_edit),
             row(5, "粘贴", Some("V"), clipboard && writable),
         ];
         if let Some(top) = self.undo_stack.last() {
@@ -3652,7 +3783,7 @@ impl App {
         }
             rows.extend([
             Row::separator(),
-            row(6, "重命名", Some("R"), selected && writable),
+            row(6, "重命名", Some("R"), selected && file_edit),
             row(CREATE_SHORTCUT_ID, "创建快捷方式", None, selected && writable),
             row(7, "删除", Some("D"), selected),
             row(8, "属性", None, selected),
@@ -3683,6 +3814,24 @@ impl App {
         // greyed out.
         if self.menu_target_runs() {
             rows.insert(2, row(RUN_AS_ADMIN, "以管理员身份运行", None, true));
+        }
+        // Built-in ZIP extract / compress rows (run on background workers).
+        {
+            let sel = self.selected_paths();
+            let real: Vec<PathBuf> = sel
+                .into_iter()
+                .filter(|p| !p.to_string_lossy().contains('!') && p.exists())
+                .collect();
+            let single_zip = real.len() == 1
+                && real[0].is_file()
+                && archive::is_archive(&real[0]);
+            if single_zip && !self.is_bin() && archive::archive_of(&self.directory).is_none() {
+                rows.push(row(ZIP_EXTRACT_HERE_ID, "解压到当前文件夹", None, true));
+                rows.push(row(ZIP_EXTRACT_FOLDER_ID, "解压到同名文件夹", None, true));
+            }
+            if !real.is_empty() && !self.is_bin() && archive::archive_of(&self.directory).is_none() {
+                rows.push(row(ZIP_COMPRESS_ID, "压缩为 ZIP", None, true));
+            }
         }
         let single_real_file = {
             let sel = self.selected_paths();
@@ -4095,6 +4244,7 @@ impl App {
                     let _ = file_actions::compress(std::slice::from_ref(path));
                 }
             }
+            ZIP_COMPRESS_ID | ZIP_EXTRACT_HERE_ID | ZIP_EXTRACT_FOLDER_ID => self.run_zip_task(id),
             14 => self.reload(),
             15 => self.restore_selection(),
             // The dialog the row opens is the ordinary one; `delete` reads the
@@ -4517,6 +4667,7 @@ impl App {
             | Hover::Ask(_)
             | Hover::OrganizeCancel
             | Hover::OrganizeApply => IDC_HAND,
+            Hover::InboxFilter(_) => IDC_HAND,
             Hover::Header(_)
             | Hover::Row(_)
             | Hover::Cell(_)
@@ -4633,6 +4784,13 @@ impl App {
                 }
             }
             return Hover::None;
+        }
+        if layout.inbox {
+            for index in 0..4 {
+                if layout.inbox_pill(index).contains(point) {
+                    return Hover::InboxFilter(index);
+                }
+            }
         }
         if layout.view == View::List {
             for index in 0..3 {
@@ -4941,6 +5099,9 @@ impl App {
                     _ => SortKey::Size,
                 };
                 self.set_sort(key);
+            }
+            Hover::InboxFilter(index) => {
+                self.set_inbox_filter(model::InboxFilter::from_index(index));
             }
             Hover::Sidebar(index) => {
                 if let Some(path) = self.sidebar.get(index).and_then(|row| row.path.clone()) {
@@ -6486,6 +6647,9 @@ fn folder_title(directory: &Path) -> String {
     }
     if model::is_recents(directory) {
         return "最近使用".into();
+    }
+    if model::is_inbox(directory) {
+        return "暂存与大文件".into();
     }
     if archive::archive_of(directory).is_some() {
         return archive::file_name(directory);

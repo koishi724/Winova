@@ -60,3 +60,26 @@
 
 - 来源：https://github.com/lobehub/lobe-icons（MIT）、https://github.com/homarr-labs/dashboard-icons（MIT）
 - 使用范围：提取 Claude、OpenAI (Codex)、Antigravity、OpenCode 单色矢量轮廓，烘焙为纯白透明底 64×64 预乘 BGRA 资产 `apps/dock/assets/symbols/ai_*_w.bin`，用于纯黑灵动岛状态显示。
+
+## 文档全文检索与 AI Agent 桥接新增依赖（2027-01-02，V4）
+
+以下 crates 均为纯 Rust（`rusqlite` 的 `bundled` 特性静态编译 SQLite 公共领域源码，SQLite 本身为 Public Domain，无外部运行库依赖），与 AGPL-3.0-or-later 兼容：
+
+- **rusqlite** `0.32.1` / **libsqlite3-sys** `0.30.1`（bundled SQLite 公共领域）
+  - 来源：https://github.com/rusqlite/rusqlite ；许可：MIT（SQLite 为 Public Domain）
+  - 使用范围：`apps/content`（`winova-content.exe`）的 SQLite FTS5 `trigram` 全文倒排索引、`LIKE` 降级查询与 WAL 并发读写。
+- **calamine** `0.37.0`（原计划书写 `0.26`，因其 `^2` 解析到 `zip 2.6.1` 产生 `ZipFile<'a, R>` 泛型不兼容编译失败；升至与工作区 `zip = "9"` 对齐的 `0.37.0`）
+  - 来源：https://github.com/tafia/calamine ；许可：MIT
+  - 使用范围：`apps/content/src/extract.rs` 解析 `.xlsx` / `.xls` / `.ods` 单元格文本。
+- **lopdf** `0.35.0`（`default-features = false, features = ["nom_parser"]`）
+  - 来源：https://github.com/J-F-Liu/lopdf ；许可：MIT
+  - 使用范围：`apps/content/src/extract.rs` 解析 PDF 前 80 页文本（逐页 `catch_unwind` 防护损坏/加密文件）。
+- **quick-xml** `0.42.0`（直接复用 Cargo.lock 已有的 `0.42.0` 而非再引 `0.37`；`calamine` 内部自带的 `quick-xml 0.31` 为独立传递依赖）
+  - 来源：https://github.com/tafia/quick-xml ；许可：MIT
+  - 使用范围：`apps/content/src/extract.rs` 流式解析 `.docx` / `.pptx` XML 正文（含实体引用还原）。
+- **png** `0.18.1`（复用工作区锁文件版本）
+  - 来源：https://github.com/image-rs/image-png ；许可：MIT OR Apache-2.0
+  - 使用范围：`apps/mcp/src/capture.rs` 将 `PrintWindow` 离屏抓取的 BGRA 像素编码为 PNG 文件。
+- **toml** `0.8.2`
+  - 来源：https://github.com/toml-rs/toml ；许可：MIT OR Apache-2.0
+  - 使用范围：`apps/mcp/src/install.rs` 读写 Codex `config.toml`（保留已有键并原子写回）。

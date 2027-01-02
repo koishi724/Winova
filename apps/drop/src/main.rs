@@ -5,8 +5,10 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod batch_share;
 mod http;
 mod localsend;
+mod otp_helper;
 mod sms;
 mod web;
 
@@ -240,6 +242,34 @@ fn route<R: Read>(ctx: &ServerCtx, req: &mut http::Request<'_, R>) -> HttpRespon
         }));
     }
 
+    // Loopback-only phone verification-code helper provisioning + QR card.
+    if req.path == "/api/local/otp-helper" && req.method == "POST" {
+        return otp_helper::handle_local_otp_helper(
+            &ctx.lan_ip,
+            ctx.meta.port,
+            &ctx.token,
+            req,
+        );
+    }
+
+    // Token-gated mobile setup wizard page (Android / iOS) and LAN APK download.
+    if req.path == "/otp-setup" && req.method == "GET" {
+        return otp_helper::handle_otp_setup(
+            &ctx.lan_ip,
+            ctx.meta.port,
+            &ctx.token,
+            &otp_helper::otp_cache_dir(),
+            req,
+        );
+    }
+    if req.path == "/otp-helper/apk" && req.method == "GET" {
+        return otp_helper::handle_apk_download(
+            &ctx.token,
+            &otp_helper::otp_cache_dir(),
+            req,
+        );
+    }
+
     // Loopback-only computer -> phone share link registration.
     if req.path == "/api/local/share" && req.method == "POST" {
         return localsend::handle_local_share(
@@ -249,6 +279,10 @@ fn route<R: Read>(ctx: &ServerCtx, req: &mut http::Request<'_, R>) -> HttpRespon
             &ctx.lan_ip,
             req,
         );
+    }
+
+    if let Some(resp) = batch_share::route_batch(&ctx.lan_ip, ctx.meta.port, &ctx.token, req) {
+        return resp;
     }
 
     if let Some(resp) = localsend::handle_localsend(
@@ -1046,6 +1080,108 @@ mod tests {
         assert!(v["qrSvg"].as_str().unwrap().starts_with("<svg"));
         assert!(v["smsWebhookUrl"].as_str().unwrap().contains("/api/sms?token=SECRET42"));
         assert!(v["callWebhookUrl"].as_str().unwrap().contains("/api/call?token=SECRET42"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn otp_helper_local_endpoint_requires_loopback_and_returns_contract_json() {
+        let (ctx, dir) = test_ctx();
+        let lan: SocketAddr = "192.168.1.50:40000".parse().unwrap();
+
+        // LAN callers must get 403 before any network/cache work happens.
+        with_test_request("POST", "/api/local/otp-helper", vec![], lan, b"{}", |req| {
+            assert_eq!(route(&ctx, req).status, 403);
+        });
+
+        // Full 200 response logic via injectable cache dir (no network, real tmp dir).
+        let cache = dir.join("otp-cache");
+        let body = {
+            let resp = otp_helper::handle_local_otp_helper_with_cache(
+                &ctx.lan_ip,
+                ctx.meta.port,
+                &ctx.token,
+                &cache,
+                false, // graceful offline fallback: uncached APK still yields 200
+                );
+            assert_eq!(resp.status, 200);
+            body_string(&resp)
+        };
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["apkCached"], false);
+        assert_eq!(v["apkFileName"], "SmsForwarder.apk");
+        assert_eq!(v["url"], "http://192.168.1.20:53317/otp-setup?token=SECRET42");
+        assert_eq!(v["smsWebhookUrl"], "http://192.168.1.20:53317/api/sms?token=SECRET42");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn otp_setup_and_apk_routes_enforce_token_and_render_wizard() {
+        let (ctx, dir) = test_ctx();
+        let remote: SocketAddr = "192.168.1.50:40000".parse().unwrap();
+
+        // Missing/wrong token rejected on both phone-facing routes.
+        with_test_request("GET", "/otp-setup", vec![], remote, b"", |req| {
+            assert_eq!(route(&ctx, req).status, 401);
+        });
+        with_test_request("GET", "/otp-helper/apk?token=WRONG", vec![], remote, b"", |req| {
+            assert_eq!(route(&ctx, req).status, 401);
+        });
+
+        // Valid token renders Android page (User-Agent sniffing) and iOS page.
+        let android_headers = vec![("User-Agent".into(), "Mozilla/5.0 (Linux; Android 14)".into())];
+        with_test_request(
+            "GET",
+            "/otp-setup?token=SECRET42",
+            android_headers,
+            remote,
+            b"",
+            |req| {
+                let r = route(&ctx, req);
+                assert_eq!(r.status, 200);
+                assert_eq!(r.content_type, "text/html; charset=utf-8");
+                let html = body_string(&r);
+                assert!(html.contains("第 1 步"), "Android wizard renders step 1");
+                assert!(html.contains("/api/sms?token=SECRET42"));
+                assert!(html.contains("测试推送一条模拟验证码"));
+            },
+        );
+
+        let ios_headers = vec![("User-Agent".into(), "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)".into())];
+        with_test_request(
+            "GET",
+            "/otp-setup?token=SECRET42",
+            ios_headers,
+            remote,
+            b"",
+            |req| {
+                let r = route(&ctx, req);
+                assert_eq!(r.status, 200);
+                let html = body_string(&r);
+                assert!(html.contains("iOS") || html.contains("快捷指令"));
+            },
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn simulated_otp_push_from_landing_page_triggers_sms_pipeline() {
+        // Same JSON payload the landing page's `sendTest()` posts to `/api/sms`:
+        // proves the landing page's test button lights up the island (and code).
+        let (ctx, dir) = test_ctx();
+        let remote: SocketAddr = "192.168.1.50:40000".parse().unwrap();
+        let payload = r#"{"text":"【Winova】您的验证码是482915，5分钟内有效。","sender":"Winova"}"#;
+        let out = with_test_request(
+            "POST",
+            "/api/sms?token=SECRET42",
+            vec![("Content-Type".into(), "application/json".into())],
+            remote,
+            payload.as_bytes(),
+            |req| body_string(&route(&ctx, req)),
+        );
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["code"], "482915");
         let _ = fs::remove_dir_all(dir);
     }
 }

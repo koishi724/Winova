@@ -7,6 +7,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod extensions;
+
 use std::{
     env,
     io::{self, Read, Write},
@@ -51,12 +53,114 @@ fn parse_section_arg(args: &[String]) -> Option<String> {
     for pair in args.windows(2) {
         if pair[0] == "--section" {
             let id = pair[1].as_str();
-            if matches!(id, "dock" | "windows" | "menubar" | "smart" | "sound" | "system") {
-                return Some(id.to_string());
+            let normalized = match id {
+                "smart" => Some("phone"),
+                "dock" | "menubar" | "windows" | "sound" | "phone" | "ai" | "extensions"
+                | "system" => Some(id),
+                _ => None,
+            };
+            if let Some(target) = normalized {
+                return Some(target.to_string());
             }
         }
     }
     None
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShellModeStatus {
+    /// `"replace"` when Winova is registered as the login shell, `"coexist"` otherwise.
+    mode: String,
+    explorer_running: bool,
+}
+
+#[tauri::command]
+fn get_shell_mode() -> ShellModeStatus {
+    let installed = dock_exe()
+        .ok()
+        .is_some_and(|p| muelle_shell::shell_startup::is_ours(&p.to_string_lossy()));
+    let explorer_running = muelle_shell::shell_startup::explorer_running();
+    ShellModeStatus {
+        mode: if installed {
+            "replace".to_owned()
+        } else {
+            "coexist".to_owned()
+        },
+        explorer_running,
+    }
+}
+
+#[tauri::command]
+async fn set_shell_mode(mode: String) -> Result<ShellModeStatus, String> {
+    let arg = match mode.as_str() {
+        "replace" => "--install-shell",
+        "coexist" => "--restore-shell",
+        _ => return Err("不支持的运行模式".into()),
+    };
+    let dock = dock_exe().map_err(|e| e.to_string())?;
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        Command::new(&dock)
+            .arg(arg)
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("切换运行模式失败：{e}"))?;
+    if !status.success() {
+        return Err(format!("切换运行模式未成功（退出码 {:?}）", status.code()));
+    }
+    Ok(get_shell_mode())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OtpHelperInfo {
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    apk_cached: bool,
+    #[serde(default)]
+    apk_file_name: String,
+    #[serde(default)]
+    sms_webhook_url: String,
+}
+
+/// Calls `winova-drop`'s loopback `POST /api/local/otp-helper` endpoint to
+/// download/cache the open-source Android SMS forwarder APK and immediately
+/// display the native QR setup card on screen.
+#[tauri::command]
+async fn trigger_otp_helper(port: u16) -> Result<OtpHelperInfo, String> {
+    if port < 1024 {
+        return Err("端口无效".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(35))
+            .build()
+            .map_err(|e| format!("初始化请求失败：{e}"))?;
+        let url = format!("http://127.0.0.1:{port}/api/local/otp-helper");
+        let resp = client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .body("{}")
+            .send()
+            .map_err(|_| "请先开启「局域网闪传与验证码接收」开关".to_owned())?;
+        if !resp.status().is_success() {
+            return Err(format!("本地服务返回异常：HTTP {}", resp.status()));
+        }
+        resp.json::<OtpHelperInfo>()
+            .map_err(|e| format!("解析响应失败：{e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -111,6 +215,8 @@ const CHINA_MIRROR_PREFIXES: &[&str] = &["https://gh-proxy.com/", "https://ghfas
 struct PendingRelease {
     version: String,
     notes_url: Option<String>,
+    changelog: String,
+    published_at: Option<String>,
     direct_download_url: String,
 }
 
@@ -120,10 +226,15 @@ struct PendingUpdate(Mutex<Option<PendingRelease>>);
 
 /// What the window shows about an available update.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct UpdateInfo {
     version: String,
     /// The release page, when the manifest points at one.
     notes: Option<String>,
+    /// Markdown release notes shown directly inside the Settings update panel.
+    changelog: String,
+    /// Optional ISO-8601 publish date/time.
+    published_at: Option<String>,
 }
 
 /// Download progress, sent to the window as `update-progress`.
@@ -296,9 +407,24 @@ fn parse_latest_json(body: &serde_json::Value) -> Option<PendingRelease> {
         .filter(|u| is_release_page(u))
         .map(str::to_owned)
         .or_else(|| Some(format!("{RELEASES}tag/v{version}")));
+    let changelog = body
+        .get("changelog")
+        .or_else(|| body.get("body"))
+        .or_else(|| body.get("releaseNotes"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let published_at = body
+        .get("publishedAt")
+        .or_else(|| body.get("published_at"))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
     Some(PendingRelease {
         version,
         notes_url,
+        changelog,
+        published_at,
         direct_download_url,
     })
 }
@@ -312,6 +438,16 @@ fn parse_github_release_api(body: &serde_json::Value) -> Option<PendingRelease> 
         .filter(|u| is_release_page(u))
         .map(str::to_owned)
         .or_else(|| Some(format!("{RELEASES}tag/{tag}")));
+    let changelog = body
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let published_at = body
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
     let asset_url = body
         .get("assets")
         .and_then(|v| v.as_array())
@@ -337,6 +473,8 @@ fn parse_github_release_api(body: &serde_json::Value) -> Option<PendingRelease> 
     Some(PendingRelease {
         version,
         notes_url,
+        changelog,
+        published_at,
         direct_download_url: asset_url,
     })
 }
@@ -355,6 +493,8 @@ async fn check_update(
     let info = found.as_ref().map(|rel| UpdateInfo {
         version: rel.version.clone(),
         notes: rel.notes_url.clone(),
+        changelog: rel.changelog.clone(),
+        published_at: rel.published_at.clone(),
     });
     *pending.0.lock().map_err(|error| error.to_string())? = found;
     Ok(info)
@@ -639,6 +779,103 @@ async fn uninstall_agent_hook(tool: String) -> Result<Vec<HookStatus>, String> {
         .map_err(|e| e.to_string())?
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ContentSearchStatus {
+    running: bool,
+    indexed: u64,
+    scanning: bool,
+}
+
+#[tauri::command]
+async fn get_content_search_status() -> ContentSearchStatus {
+    tauri::async_runtime::spawn_blocking(|| {
+        let st = muelle_shell::content_client::status();
+        ContentSearchStatus {
+            running: st.running,
+            indexed: st.indexed,
+            scanning: st.scanning,
+        }
+    })
+    .await
+    .unwrap_or(ContentSearchStatus {
+        running: false,
+        indexed: 0,
+        scanning: false,
+    })
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct McpClientStatus {
+    client: String,
+    config_path: String,
+    exists: bool,
+    configured: bool,
+}
+
+fn mcp_exe() -> io::Result<PathBuf> {
+    Ok(env::current_exe()?.with_file_name("winova-mcp.exe"))
+}
+
+fn run_mcp_cli(args: &[&str]) -> Result<serde_json::Value, String> {
+    let exe = mcp_exe().map_err(|e| e.to_string())?;
+    let out = Command::new(&exe)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("无法启动 winova-mcp.exe: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        return Err(if err.is_empty() {
+            format!("winova-mcp {:?} failed ({})", args, out.status)
+        } else {
+            err
+        });
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    serde_json::from_str::<serde_json::Value>(stdout.trim()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_mcp_client_statuses() -> Result<Vec<McpClientStatus>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let v = run_mcp_cli(&["--status"])?;
+        serde_json::from_value::<Vec<McpClientStatus>>(v).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn install_mcp_client(client: String) -> Result<Vec<McpClientStatus>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = run_mcp_cli(&["--install-client", &client])?;
+        if let Some(err) = res.get("error").and_then(|v| v.as_str()) {
+            return Err(err.to_owned());
+        }
+        let v = run_mcp_cli(&["--status"])?;
+        serde_json::from_value::<Vec<McpClientStatus>>(v).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn uninstall_mcp_client(client: String) -> Result<Vec<McpClientStatus>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = run_mcp_cli(&["--uninstall-client", &client])?;
+        if let Some(err) = res.get("error").and_then(|v| v.as_str()) {
+            return Err(err.to_owned());
+        }
+        let v = run_mcp_cli(&["--status"])?;
+        serde_json::from_value::<Vec<McpClientStatus>>(v).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Downloads the signed installer and runs it; the installer stops the dock,
 /// replaces both apps and starts the dock again. This process exits.
 #[tauri::command]
@@ -754,6 +991,26 @@ async fn update_in_background(app: AppHandle) {
     }
 }
 
+/// Sizes the settings window to a fixed comfortable proportion of the active
+/// monitor (`60% × 76%` of logical screen area) so it scales naturally across
+/// 1080p, 2K, and 4K displays instead of feeling cramped on large monitors.
+fn fit_adaptive_bounds(window: &tauri::WebviewWindow) {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    if let Some(m) = monitor {
+        let scale = m.scale_factor().max(1.0);
+        let log_w = m.size().width as f64 / scale;
+        let log_h = m.size().height as f64 / scale;
+        let target_w = (log_w * 0.60).clamp(840.0, 1360.0).round();
+        let target_h = (log_h * 0.76).clamp(600.0, 940.0).round();
+        let _ = window.set_size(tauri::LogicalSize::new(target_w, target_h));
+        let _ = window.center();
+    }
+}
+
 /// Opens the Settings window, or brings it forward if it is open.
 fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -765,10 +1022,13 @@ fn show_window(app: &AppHandle) {
     let Some(config) = app.config().app.windows.first() else {
         return;
     };
-    if let Err(error) =
-        WebviewWindowBuilder::from_config(app, config).and_then(|window| window.build())
-    {
-        eprintln!("winova-settings: {error}");
+    match WebviewWindowBuilder::from_config(app, config).and_then(|window| window.build()) {
+        Ok(window) => {
+            fit_adaptive_bounds(&window);
+        }
+        Err(error) => {
+            eprintln!("winova-settings: {error}");
+        }
     }
 }
 
@@ -832,7 +1092,21 @@ fn main() {
             get_agent_hook_statuses,
             install_agent_hook,
             uninstall_agent_hook,
-            list_paired_bt_devices
+            list_paired_bt_devices,
+            get_shell_mode,
+            set_shell_mode,
+            trigger_otp_helper,
+            get_content_search_status,
+            get_mcp_client_statuses,
+            install_mcp_client,
+            uninstall_mcp_client,
+            extensions::list_installed_extensions,
+            extensions::set_extension_enabled,
+            extensions::set_extension_dev_watch,
+            extensions::uninstall_extension,
+            extensions::import_local_extension,
+            extensions::save_extension_preview,
+            extensions::pick_preview_background
         ])
         .run(tauri::generate_context!());
     if let Err(error) = result {

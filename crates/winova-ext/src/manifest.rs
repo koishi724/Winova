@@ -54,6 +54,15 @@ pub struct Manifest {
     /// Note: `"theme"` packages are strictly checked against executable payloads.
     #[serde(default)]
     pub category: String,
+    /// Style/color/feature tags for marketplace filtering (e.g. `["液态玻璃", "深色", "冷色调"]`).
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Relative path to standard 1280x720 preview PNG inside extension root (e.g. `"preview.png"`).
+    #[serde(default)]
+    pub preview: String,
+    /// Optional project/docs URL.
+    #[serde(default)]
+    pub homepage: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

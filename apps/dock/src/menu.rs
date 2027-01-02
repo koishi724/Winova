@@ -1237,6 +1237,10 @@ impl Popup {
         })
     }
 
+    fn owns(&self, hwnd: HWND) -> bool {
+        owns_panel_handle(self.panels.iter().map(|panel| panel.hwnd), hwnd)
+    }
+
     fn handle(&mut self, gfx: &Gfx, msg: &MSG) -> Handled {
         let root = self.panels[0].hwnd;
         match msg.message {
@@ -1262,7 +1266,12 @@ impl Popup {
                 }
                 Handled::Yes
             }
-            WM_MOUSEMOVE => {
+            // Only pointer moves aimed at one of our menu panels belong to
+            // the menu. The shell's message loop routes every thread message
+            // through `route` first: swallowing the Dock input window's
+            // `WM_MOUSEMOVE` here starved Dock magnification down to its
+            // 80 ms fallback timer whenever a context menu was open.
+            WM_MOUSEMOVE if self.owns(msg.hwnd) => {
                 // Through `hit`, the same door the shell's 16 ms poll comes in,
                 // so a pointer sample and a mouse message can never disagree
                 // about which row is under the cursor. They did: this branch
@@ -1679,6 +1688,12 @@ impl Popup {
         }
         (owner, kind)
     }
+}
+
+/// Shared membership check behind [`Popup::owns`], testable without creating
+/// windows (opening a real `Popup` calls `take_foreground` and steals focus).
+fn owns_panel_handle(handles: impl IntoIterator<Item = HWND>, hwnd: HWND) -> bool {
+    handles.into_iter().any(|panel| panel == hwnd)
 }
 
 #[derive(Debug)]
@@ -2243,5 +2258,23 @@ mod tests {
         assert_eq!(top, 306);
         let top = super::fit_vertical(screen(), 8, 1000, 6, 200, super::Place::Below);
         assert_eq!(top, 800);
+    }
+
+    #[test]
+    fn popup_owns_only_its_own_panels() {
+        use windows::Win32::Foundation::HWND;
+        let root = HWND(0x1001 as *mut core::ffi::c_void);
+        let submenu = HWND(0x1002 as *mut core::ffi::c_void);
+        let dock_input = HWND(0x2001 as *mut core::ffi::c_void);
+        let panels = [root, submenu];
+
+        assert!(super::owns_panel_handle(panels, root));
+        assert!(super::owns_panel_handle(panels, submenu), "submenu panels belong too");
+        assert!(
+            !super::owns_panel_handle(panels, dock_input),
+            "Dock input HWND is not a menu panel, so WM_MOUSEMOVE falls through to Handled::No"
+        );
+        assert!(!super::owns_panel_handle(panels, HWND::default()));
+        assert!(!super::owns_panel_handle(Vec::new(), root));
     }
 }

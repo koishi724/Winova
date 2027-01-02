@@ -2403,11 +2403,26 @@ impl MenuBar {
             .filter(|(_, icon)| icon.visible && icon.image.is_some())
             .map(|(index, _)| index)
             .collect();
-        let available = (right - left_end).max(0.0);
+        // Reserve the center Dynamic Island zone so tray icons never slide
+        // under the centered pill, and cap inline tray icons at 6 so busy
+        // desktops automatically tuck excess icons into the overflow drawer.
+        const MAX_INLINE_TRAY: usize = 6;
+        let bar_w = (look.screen.right - look.screen.left) as f32;
+        let island_guard_left = if crate::island::is_enabled() {
+            (bar_w / 2.0) + px(192.0)
+        } else {
+            left_end
+        };
+        let tray_left_limit = left_end.max(island_guard_left);
+        let max_width_for_cap =
+            MAX_INLINE_TRAY as f32 * side + (MAX_INLINE_TRAY.saturating_sub(1)) as f32 * gap;
+        let available = (right - tray_left_limit).max(0.0).min(max_width_for_cap);
         let mut layout = tray_layout(drawable.len(), available, side, gap);
         if !layout.hidden.is_empty() {
-            // Keep room for the button when at least one icon has to go.
-            let room = (available - overflow_width - gap).max(0.0);
+            // Keep room for the overflow drawer toggle button when icons fold.
+            let room = ((right - tray_left_limit).max(0.0) - overflow_width - gap)
+                .max(0.0)
+                .min(max_width_for_cap);
             layout = tray_layout(drawable.len(), room, side, gap);
         }
         let mut tray_right = right;

@@ -818,105 +818,65 @@ pub fn open(parsing: &str) {
 /// invokes the chosen verb. An empty slice asks for the desktop folder's
 /// background menu (New, Display settings, Personalize, …).
 ///
-/// The menu is built by `win_context_menu`: it resolves the shell items, fills
-/// an `HMENU` through `IContextMenu::QueryContextMenu` and runs the modal loop
-/// in this process. Nothing is injected anywhere.
-///
-/// Almost all of the cost is third-party shell extensions initialising inside
-/// `QueryContextMenu` (measured: 1.7 s cold, 340 ms warm), which is why the
-/// caller guards re-entry and reloads the desktop afterwards.
-pub fn context_menu(_hwnd: HWND, parsings: &[String], x: i32, y: i32) {
+/// The menu is built and tracked inside a disposable `--shell-worker` child
+/// process (`Action::ShellMenuTrack`): `QueryContextMenu`, `TrackPopupMenu` and
+/// `InvokeCommand` all run there, so a crashing third-party shell extension
+/// DLL kills the child and never `winova.exe`. This call blocks until the menu
+/// is dismissed so the caller reloads the desktop afterwards, exactly as the
+/// old in-process modal loop did.
+pub fn context_menu(hwnd: HWND, parsings: &[String], x: i32, y: i32) {
     let started = std::time::Instant::now();
-    let items = if parsings.is_empty() {
-        match desktop_dirs() {
-            Ok((user, _)) => win_context_menu::ShellItems::folder_background(&user),
-            Err(error) => {
-                eprintln!("[menu] desktop folder: {error:#}");
-                return;
-            }
-        }
-    } else {
-        win_context_menu::ShellItems::from_paths(parsings)
-    };
-    let items = match items {
-        Ok(items) => items,
-        Err(error) => {
-            eprintln!("[menu] shell items for {} path(s): {error}", parsings.len());
-            return;
-        }
-    };
-    let menu = match win_context_menu::ContextMenu::new(items) {
-        Ok(menu) => menu,
-        Err(error) => {
-            eprintln!("[menu] builder: {error}");
-            return;
-        }
-    };
-    match menu.show_at(x, y) {
-        Ok(Some(selected)) => {
-            let label = selected.menu_item().label_raw.clone();
-            match selected.execute() {
-                Ok(()) => eprintln!("[menu] {label:?} after {:?}", started.elapsed()),
-                Err(error) => eprintln!("[menu] invoke {label:?}: {error}"),
-            }
-        }
-        Ok(None) => eprintln!("[menu] dismissed after {:?}", started.elapsed()),
-        Err(error) => eprintln!("[menu] show: {error}"),
+    match crate::shell_work::run_shell_menu_modal(parsings, x, y, hwnd.0 as isize) {
+        Ok(()) => eprintln!("[menu] isolated shell menu finished after {:?}", started.elapsed()),
+        Err(error) => eprintln!("[menu] isolated shell menu failed after {:?}: {error:#}", started.elapsed()),
     }
 }
 
-/// A shell context menu that stays open while Winova draws it.
-///
-/// The native menu is one `TrackPopupMenuEx` call; a drawn one needs the
-/// shell's `IContextMenu` alive from the first frame to the chosen command, so
-/// this keeps the session and the rows to draw together.
+/// A shell context menu drawn by Winova without holding any third-party
+/// `IContextMenu` COM object in `winova.exe`: rows were enumerated in a worker
+/// subprocess and picking a row re-invokes by command id in a fresh worker.
 pub struct DrawnMenu {
-    live: win_context_menu::LiveMenu,
+    parsings: Vec<String>,
     /// Rows for `crate::menu`: shell commands, as Winova draws menus.
     pub items: Vec<crate::menu::MenuItem>,
 }
 
 impl DrawnMenu {
-    /// Runs the command behind a row's id, as picking it in the native menu
-    /// would. `IFileOperation` runs on the shell's worker, so this returns
-    /// before the file has moved.
+    /// Invokes the command behind a row's id in a disposable `--shell-worker`
+    /// subprocess (`Action::ShellMenuInvoke`), keeping the main process clean.
     pub fn invoke(&self, id: u32) {
-        if let Err(error) = self.live.invoke(id, None) {
-            eprintln!("[menu] invoke {id}: {error}");
+        if let Err(error) = crate::shell_work::dispatch(crate::shell_work::Action::ShellMenuInvoke {
+            parsings: self.parsings.clone(),
+            id,
+        }) {
+            eprintln!("[menu] invoke {id} in worker: {error}");
         }
     }
 }
 
-/// Opens the shell menu for `parsings` and reads it into rows. The caller
-/// draws them and, if a row is picked, hands its id back through `invoke`.
+/// Opens the shell menu for `parsings` by querying pure-JSON rows from a
+/// `--shell-worker` subprocess (`Action::ShellMenuQuery`).
 pub fn open_drawn_menu(parsings: &[String]) -> Result<DrawnMenu> {
-    let items = if parsings.is_empty() {
-        let (user, _) = desktop_dirs()?;
-        win_context_menu::ShellItems::folder_background(&user)?
-    } else {
-        win_context_menu::ShellItems::from_paths(parsings)?
-    };
-    let live = win_context_menu::LiveMenu::open(items, false)?;
+    let nodes = crate::shell_work::query_shell_menu(parsings)?;
+    let shell_items: Vec<win_context_menu::MenuItem> =
+        nodes.iter().map(|n| n.to_menu_item()).collect();
     Ok(DrawnMenu {
-        items: build_rows(live.items()),
-        live,
+        items: build_rows(&shell_items),
+        parsings: parsings.to_vec(),
     })
 }
 
-/// Development aid: the background menu as the shell hands it over, one line
-/// per row with the command id and verb. The designed groups are keyed on
-/// those ids and verbs, so they are read from the shell rather than guessed
-/// from localized labels.
+/// Development aid: the background menu read inside an isolated worker, one
+/// line per row with the command id and verb. No third-party `IContextMenu` is
+/// loaded into `winova.exe`.
 pub fn dump_rows() -> anyhow::Result<Vec<String>> {
-    let (user, _) = desktop_dirs()?;
-    let items = win_context_menu::ShellItems::folder_background(&user)?;
-    let live = win_context_menu::LiveMenu::open(items, false)?;
+    let nodes = crate::shell_work::query_shell_menu(&[])?;
     let mut out = Vec::new();
-    dump_items(live.items(), 0, &mut out);
+    dump_nodes(&nodes, 0, &mut out);
     Ok(out)
 }
 
-fn dump_items(items: &[win_context_menu::MenuItem], depth: usize, out: &mut Vec<String>) {
+fn dump_nodes(items: &[crate::shell_work::ShellMenuNode], depth: usize, out: &mut Vec<String>) {
     for item in items {
         if item.is_separator {
             out.push(format!("{}-", "  ".repeat(depth)));
@@ -933,7 +893,7 @@ fn dump_items(items: &[win_context_menu::MenuItem], depth: usize, out: &mut Vec<
             if item.is_owner_draw { " owner-draw" } else { "" },
         ));
         if let Some(children) = item.submenu.as_deref() {
-            dump_items(children, depth + 1, out);
+            dump_nodes(children, depth + 1, out);
         }
     }
 }
