@@ -730,37 +730,44 @@ export function ExtensionsPage(props: {
         </button>
       </div>
 
-      {filterOpen ? (
-        <div className="ext-filter-tray">
-          <div className="ext-filter-line">
-            <span className="ext-filter-lbl">分类</span>
-            {CATEGORIES.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                className={category === c.id ? "ext-chip is-on" : "ext-chip"}
-                onClick={() => setCategory(c.id)}
-              >
-                {c.label}
-              </button>
-            ))}
-          </div>
-          <div className="ext-filter-line">
-            <span className="ext-filter-lbl">风格</span>
-            {STYLE_TAGS.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                className={styleTag === t.id ? "ext-chip is-on" : "ext-chip"}
-                onClick={() => setStyleTag(t.id)}
-              >
-                {t.dot ? <span className="ext-color-dot" style={{ background: t.dot }} /> : null}
-                {t.label}
-              </button>
-            ))}
+      <div
+        className={filterOpen ? "ext-filter-collapse is-open" : "ext-filter-collapse"}
+        aria-hidden={!filterOpen}
+      >
+        <div className="ext-filter-collapse-inner">
+          <div className="ext-filter-tray">
+            <div className="ext-filter-line">
+              <span className="ext-filter-lbl">分类</span>
+              {CATEGORIES.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  tabIndex={filterOpen ? 0 : -1}
+                  className={category === c.id ? "ext-chip is-on" : "ext-chip"}
+                  onClick={() => setCategory(c.id)}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+            <div className="ext-filter-line">
+              <span className="ext-filter-lbl">风格</span>
+              {STYLE_TAGS.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  tabIndex={filterOpen ? 0 : -1}
+                  className={styleTag === t.id ? "ext-chip is-on" : "ext-chip"}
+                  onClick={() => setStyleTag(t.id)}
+                >
+                  {t.dot ? <span className="ext-color-dot" style={{ background: t.dot }} /> : null}
+                  {t.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
-      ) : null}
+      </div>
 
       {!props.extensionsEnabled ? (
         <div className="ext-banner">

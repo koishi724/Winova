@@ -436,6 +436,7 @@ const CMD_RUN_AS_ADMIN: u32 = 11;
 const CMD_SHOW_DESKTOP: u32 = 12;
 const CMD_TASK_MANAGER: u32 = 13;
 const CMD_TASKBAR_SETTINGS: u32 = 14;
+const CMD_LAUNCHPAD_ADD_APP: u32 = 15;
 const CMD_WINDOW: u32 = 100;
 const MENU_WINDOWS: usize = 12;
 const MENU_TITLE_CHARS: usize = 60;
@@ -656,10 +657,11 @@ struct Dragging {
 /// What dropping the dragged files at a given place would do.
 enum DropAction {
     Nothing,
-    /// The app is already running: bring its window up instead of starting a
-    /// second copy. This is what dragging a file onto a running app means.
+    /// The app is already running and has no direct `.exe` path (e.g. UWP):
+    /// bring its window up.
     Focus(String),
     OpenWith(String),
+    AddToLaunchpad,
     Recycle,
     Transfer { folder: String, copy: bool },
     Pin { id: String, before: Option<String> },
@@ -669,7 +671,7 @@ impl DropAction {
     fn effect(&self) -> DROPEFFECT {
         match self {
             Self::Nothing => DROPEFFECT_NONE,
-            Self::OpenWith(_) => DROPEFFECT_COPY,
+            Self::OpenWith(_) | Self::AddToLaunchpad => DROPEFFECT_COPY,
             Self::Focus(_) => DROPEFFECT_LINK,
             Self::Recycle => DROPEFFECT_MOVE,
             Self::Transfer { copy, .. } => {
@@ -4387,10 +4389,24 @@ impl App {
             return DropAction::Nothing;
         };
         match entry.role {
-            // A running app takes the drop as "show me": the file is evidence
-            // that the user wants that window, not a second copy of the app.
+            // Releasing a file on any `.exe` Dock app opens the file with that
+            // app; hovering over a running app for `SPRING_DELAY_MS` (600 ms)
+            // brings its window to the front via `spring_open` so the user can
+            // drop straight into the app window itself.
+            Role::App if id.to_ascii_lowercase().ends_with(".exe") => DropAction::OpenWith(id),
             Role::App if !self.windows_of(&id).is_empty() => DropAction::Focus(id),
-            Role::App if id.ends_with(".exe") => DropAction::OpenWith(id),
+            Role::Start
+                if self.incoming.iter().any(|f| {
+                    let lower = f.to_ascii_lowercase();
+                    lower.ends_with(".exe")
+                        || lower.ends_with(".lnk")
+                        || lower.ends_with(".bat")
+                        || lower.ends_with(".cmd")
+                        || lower.ends_with(".url")
+                }) =>
+            {
+                DropAction::AddToLaunchpad
+            }
             Role::Trash => DropAction::Recycle,
             Role::Folder => DropAction::Transfer {
                 copy: !self
@@ -4456,6 +4472,7 @@ impl App {
         let (text, name) = match action {
             DropAction::Focus(id) => (text().drop_switch, self.entry_name(id)),
             DropAction::OpenWith(id) => (text().drop_open_with, self.entry_name(id)),
+            DropAction::AddToLaunchpad => ("添加到启动台", String::new()),
             DropAction::Recycle => (text().drop_recycle, String::new()),
             DropAction::Transfer { folder, copy } => (
                 if *copy { text().drop_copy_to } else { text().drop_move_to },
@@ -4571,6 +4588,12 @@ impl App {
             DropAction::OpenWith(app) => {
                 self.start_bounce(app.clone(), None);
                 Some(Outside::OpenWith(app, files))
+            }
+            DropAction::AddToLaunchpad => {
+                for f in files {
+                    let _ = crate::launchpad::add_app_from_path(std::path::Path::new(&f));
+                }
+                None
             }
             DropAction::Focus(app) => {
                 // The files are deliberately not opened: the drop is a request
@@ -4934,7 +4957,15 @@ impl App {
                     items.push(MenuItem::action(CMD_QUIT_APP, t.quit_app));
                 }
             }
-            Role::Start | Role::FileManager => items.push(MenuItem::action(CMD_OPEN, t.open)),
+            Role::Start => {
+                items.push(MenuItem::action(CMD_OPEN, t.open));
+                items.push(MenuItem::Separator);
+                items.push(MenuItem::action(
+                    CMD_LAUNCHPAD_ADD_APP,
+                    "添加应用到启动台…",
+                ));
+            }
+            Role::FileManager => items.push(MenuItem::action(CMD_OPEN, t.open)),
             Role::Window => {
                 items.push(MenuItem::action(CMD_OPEN, t.open));
                 items.push(MenuItem::Separator);
@@ -5108,6 +5139,10 @@ impl App {
         };
         Ok(match command {
             CMD_OPEN if role == Role::Start => Some(Outside::OpenStart),
+            CMD_LAUNCHPAD_ADD_APP if role == Role::Start => {
+                crate::launchpad::pick_and_add_app();
+                None
+            }
             CMD_OPEN if role == Role::FileManager => Some(Outside::OpenFileManager),
             CMD_OPEN if role == Role::Window => {
                 window_of(&id).and_then(|hwnd| self.activating(vec![hwnd]))

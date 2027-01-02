@@ -2075,17 +2075,35 @@ impl App {
         });
     }
 
-    /// Space: show the selection in the Quick Look panel, or put it away.
+    /// Space: show the selection in the Quick Look panel, switch to the newly
+    /// selected file if a different one is focused, or put it away.
     fn toggle_preview(&mut self) {
+        let selected = self
+            .selection
+            .focus()
+            .and_then(|index| self.entries.get(index).cloned().map(|entry| (index, entry)));
         if quicklook::is_open() {
+            if let Some((index, entry)) = selected {
+                if quicklook::current_path().as_deref() != Some(entry.path.as_path()) {
+                    let anchor = self.preview_anchor(index);
+                    if let Err(error) = quicklook::show(
+                        &self.device,
+                        self.theme,
+                        self.hwnd,
+                        &entry.path,
+                        anchor,
+                    ) {
+                        eprintln!("fileman: vista rápida: {error:#}");
+                    }
+                    self.dirty = true;
+                    return;
+                }
+            }
             quicklook::close();
             self.dirty = true;
             return;
         }
-        let Some(index) = self.selection.focus() else {
-            return;
-        };
-        let Some(entry) = self.entries.get(index).cloned() else {
+        let Some((index, entry)) = selected else {
             return;
         };
         let anchor = self.preview_anchor(index);

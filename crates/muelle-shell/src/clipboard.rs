@@ -1083,11 +1083,96 @@ fn dib_size(bytes: &[u8]) -> Option<ImageSize> {
 /// so alpha is pinned to opaque: trusting it turns a screenshot into a window
 /// into the wallpaper behind the panel.
 pub fn image_bgra(entry: &Entry) -> Option<(Vec<u8>, u32, u32)> {
-    let format = entry
-        .formats
-        .iter()
-        .find(|format| (format.id == CF_DIB || format.id == CF_DIBV5) && !format.truncated)?;
-    let bytes = &format.bytes;
+    // Support both BI_RGB (0) and BI_BITFIELDS (3, Windows 11 CF_DIBV5 screenshots
+    // from Snipping Tool / WeChat / Chromium / Paint).
+    for format in &entry.formats {
+        if (format.id == CF_DIB || format.id == CF_DIBV5) && !format.truncated {
+            if let Some(decoded) = decode_dib_bgra(&format.bytes) {
+                return Some(decoded);
+            }
+        }
+    }
+    // Fallback: decode embedded PNG clipboard format (e.g. when CF_DIB was
+    // larger than MAX_FORMAT_BYTES and truncated, or app only placed PNG).
+    for format in &entry.formats {
+        if !format.truncated && format.bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+            if let Some(decoded) = decode_png_bgra(&format.bytes) {
+                return Some(decoded);
+            }
+        }
+    }
+    None
+}
+
+fn extract_channel(pixel: u32, mask: u32) -> u8 {
+    if mask == 0 {
+        return 0;
+    }
+    let shift = mask.trailing_zeros();
+    let max_val = mask >> shift;
+    if max_val == 0 {
+        return 0;
+    }
+    let v = (pixel & mask) >> shift;
+    if max_val == 255 {
+        v as u8
+    } else {
+        ((u64::from(v) * 255 + u64::from(max_val) / 2) / u64::from(max_val)) as u8
+    }
+}
+
+fn decode_png_bgra(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+        WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnLoad,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoUninitialize,
+    };
+
+    let com_inited = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let decoded = (|| -> Option<(Vec<u8>, u32, u32)> {
+        let factory: IWICImagingFactory =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
+                .ok()?;
+        let stream = unsafe { factory.CreateStream() }.ok()?;
+        unsafe { stream.InitializeFromMemory(bytes) }.ok()?;
+        let decoder = unsafe {
+            factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
+        }
+        .ok()?;
+        let frame = unsafe { decoder.GetFrame(0) }.ok()?;
+        let mut w = 0u32;
+        let mut h = 0u32;
+        unsafe { frame.GetSize(&mut w, &mut h) }.ok()?;
+        if w == 0 || h == 0 || (w as u64 * h as u64 * 4) > 128 * 1024 * 1024 {
+            return None;
+        }
+        let converter = unsafe { factory.CreateFormatConverter() }.ok()?;
+        unsafe {
+            converter.Initialize(
+                &frame,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )
+        }
+        .ok()?;
+        let stride = w.checked_mul(4)?;
+        let mut bgra = vec![0u8; (stride as usize).checked_mul(h as usize)?];
+        unsafe { converter.CopyPixels(std::ptr::null(), stride, &mut bgra) }.ok()?;
+        Some((bgra, w, h))
+    })();
+    if com_inited {
+        unsafe { CoUninitialize() };
+    }
+    decoded
+}
+
+fn decode_dib_bgra(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     if bytes.len() < 40 {
         return None;
     }
@@ -1100,18 +1185,40 @@ pub fn image_bgra(entry: &Entry) -> Option<(Vec<u8>, u32, u32)> {
     let planes = u16::from_le_bytes([bytes[12], bytes[13]]);
     let bits = u16::from_le_bytes([bytes[14], bytes[15]]);
     let compression = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-    if width <= 0 || height == 0 || planes != 1 || compression != 0 {
+    if width <= 0 || height == 0 || planes != 1 {
         return None;
     }
     if bits != 24 && bits != 32 {
         return None;
     }
+    // Support BI_RGB (0) and BI_BITFIELDS (3, standard for Windows 11 CF_DIBV5).
+    let (start, masks) = match compression {
+        0 => (header, None),
+        3 if bits == 32 => {
+            if header == 40 {
+                if bytes.len() < 52 {
+                    return None;
+                }
+                let r = u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]);
+                let g = u32::from_le_bytes([bytes[44], bytes[45], bytes[46], bytes[47]]);
+                let b = u32::from_le_bytes([bytes[48], bytes[49], bytes[50], bytes[51]]);
+                (52, Some((r, g, b)))
+            } else if header >= 52 {
+                let r = u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]);
+                let g = u32::from_le_bytes([bytes[44], bytes[45], bytes[46], bytes[47]]);
+                let b = u32::from_le_bytes([bytes[48], bytes[49], bytes[50], bytes[51]]);
+                (header, Some((r, g, b)))
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    };
     let width = width as u32;
     let top_down = height < 0;
     let height = height.unsigned_abs();
     let row_bits = (width as usize).checked_mul(bits as usize)?.checked_add(31)?;
     let stride = (row_bits / 32).checked_mul(4)?;
-    let start = header;
     let end = start.checked_add(stride.checked_mul(height as usize)?)?;
     if end > bytes.len() {
         return None;
@@ -1132,14 +1239,32 @@ pub fn image_bgra(entry: &Entry) -> Option<(Vec<u8>, u32, u32)> {
         };
         let source = start + source_row * stride;
         let target = &mut out[row * width as usize * 4..(row + 1) * width as usize * 4];
-        for column in 0..width as usize {
-            let pixel = source + column * (bits as usize / 8);
-            let (b, g, r) = (bytes[pixel], bytes[pixel + 1], bytes[pixel + 2]);
-            let at = column * 4;
-            target[at] = b;
-            target[at + 1] = g;
-            target[at + 2] = r;
-            target[at + 3] = 255;
+        if let Some((r_mask, g_mask, b_mask)) = masks {
+            for column in 0..width as usize {
+                let pixel = source + column * 4;
+                let px = u32::from_le_bytes([
+                    bytes[pixel],
+                    bytes[pixel + 1],
+                    bytes[pixel + 2],
+                    bytes[pixel + 3],
+                ]);
+                let at = column * 4;
+                target[at] = extract_channel(px, b_mask);
+                target[at + 1] = extract_channel(px, g_mask);
+                target[at + 2] = extract_channel(px, r_mask);
+                target[at + 3] = 255;
+            }
+        } else {
+            let step = bits as usize / 8;
+            for column in 0..width as usize {
+                let pixel = source + column * step;
+                let (b, g, r) = (bytes[pixel], bytes[pixel + 1], bytes[pixel + 2]);
+                let at = column * 4;
+                target[at] = b;
+                target[at + 1] = g;
+                target[at + 2] = r;
+                target[at + 3] = 255;
+            }
         }
     }
     Some((out, width, height))

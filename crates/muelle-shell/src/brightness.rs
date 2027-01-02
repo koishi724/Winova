@@ -71,6 +71,9 @@ unsafe extern "system" {
     fn MonitorFromPoint(pt: POINT, dwflags: u32) -> HMONITOR;
 }
 
+/// `MC_CAPS_BRIGHTNESS` from `highlevelmonitorconfigurationapi.h`.
+const MC_CAPS_BRIGHTNESS: u32 = 0x0000_0002;
+
 #[link(name = "dxva2")]
 unsafe extern "system" {
     fn GetNumberOfPhysicalMonitorsFromHMONITOR(hmonitor: HMONITOR, count: *mut u32) -> i32;
@@ -80,6 +83,7 @@ unsafe extern "system" {
         monitors: *mut PhysicalMonitor,
     ) -> i32;
     fn DestroyPhysicalMonitors(count: u32, monitors: *const PhysicalMonitor) -> i32;
+    fn GetMonitorCapabilities(hmon: HANDLE, caps: *mut u32, color_temps: *mut u32) -> i32;
     fn GetMonitorBrightness(hmon: HANDLE, min: *mut u32, cur: *mut u32, max: *mut u32) -> i32;
     fn SetMonitorBrightness(hmon: HANDLE, brightness: u32) -> i32;
 }
@@ -212,6 +216,17 @@ impl Display {
                 return None;
             }
             let first = monitors[0].h_physical;
+            // Verify DDC/CI brightness capability explicitly: some drivers answer
+            // `GetMonitorBrightness` with stale/stub values even when the display
+            // advertises no DDC/CI capabilities (`GetMonitorCapabilities == FALSE`
+            // or `MC_CAPS_BRIGHTNESS` unset).
+            let (mut caps, mut color_temps) = (0u32, 0u32);
+            if GetMonitorCapabilities(first, &mut caps, &mut color_temps) == 0
+                || (caps & MC_CAPS_BRIGHTNESS) == 0
+            {
+                let _ = DestroyPhysicalMonitors(count, monitors.as_ptr());
+                return None;
+            }
             let (mut min, mut cur, mut max) = (0u32, 0u32, 0u32);
             let ok = GetMonitorBrightness(first, &mut min, &mut cur, &mut max);
             if ok == 0 || max <= min {

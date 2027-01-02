@@ -112,7 +112,7 @@ const OVERLAP_ROWS: f32 = 1.0;
 /// frames late; the flight stays invisible but alive until then.
 const AIM_WAIT: Duration = Duration::from_millis(120);
 /// Frames the strips and the stand-in overlap before the stand-in goes.
-const HANDOVER_FRAMES: u32 = 4;
+const HANDOVER_FRAMES: u32 = 5;
 /// The dock's own thumbnail fades in over the last part of the animation.
 const LANDING_START: f32 = 0.8;
 /// How long the last frame of a restore stays up, so the real window has
@@ -789,6 +789,10 @@ impl Flight {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
+            // Flush one DWM composition frame so the live stand-in thumbnail is
+            // visible on screen BEFORE the caller minimizes/parks the window,
+            // eliminating the single-frame flash right before minimize starts.
+            let _ = DwmFlush();
             thumbnail
         };
         // Copying the screen takes long enough to show, so it runs on a worker
@@ -983,6 +987,10 @@ impl Flight {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
+            // Flush one DWM composition frame so the live stand-in thumbnail is
+            // visible on screen BEFORE the caller minimizes/parks the window,
+            // eliminating the single-frame flash right before minimize starts.
+            let _ = DwmFlush();
             thumbnail
         };
         let (sender, shot) = channel();
@@ -1237,15 +1245,15 @@ impl Flight {
     }
 
     /// `true`, once, when the real window has to be restored: the restore
-    /// animation has reached full size, or has ended early.
-    pub fn take_restore(&mut self, finished: bool, now: Instant) -> bool {
-        // Only let the real window out once the strips have reached full size
-        // and are holding there (`Settling`), or once the flight is over for
-        // good. Releasing it while the compositor's keyframes are still
-        // running is what makes the window appear first and the genie play
-        // afterwards, on a slow or busy frame.
-        let settled = matches!(self.phase, Phase::Settling { until } if now >= until);
-        let due = finished || settled;
+    /// animation has reached full size and entered `Settling`, or ended early.
+    pub fn take_restore(&mut self, finished: bool, _now: Instant) -> bool {
+        // Restore the real window the instant `Flying` lands and `Settling`
+        // begins (NOT when `Settling` ends!). That way the real window paints
+        // cleanly behind the still-visible full-size overlay during the 120ms
+        // settle hold, and when the overlay finally disappears there is zero
+        // single-frame flash.
+        let settling = matches!(self.phase, Phase::Settling { .. });
+        let due = finished || settling;
         due && std::mem::take(&mut self.restore_pending)
     }
 

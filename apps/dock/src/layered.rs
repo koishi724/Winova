@@ -80,6 +80,20 @@ impl Layered {
     /// `(x, y)`, and shows it. One call: there is no moment in between when
     /// the window exists on screen without them.
     pub fn present(&mut self, x: i32, y: i32, width: i32, height: i32, pixels: &[u8]) -> Result<()> {
+        self.present_alpha(x, y, width, height, pixels, 255)
+    }
+
+    /// Same as [`Self::present`] with an explicit whole-window opacity `alpha`
+    /// (`0..=255`) for smooth 60fps fade-in/out entrance animations.
+    pub fn present_alpha(
+        &mut self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        pixels: &[u8],
+        alpha: u8,
+    ) -> Result<()> {
         let (width, height) = (width.max(1), height.max(1));
         self.reshape(width, height)?;
         let needed = (width * height * 4) as usize;
@@ -92,7 +106,7 @@ impl Layered {
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
             BlendFlags: 0,
-            SourceConstantAlpha: 255,
+            SourceConstantAlpha: alpha,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
         // SAFETY: every handle passed here is live and owned by this struct;

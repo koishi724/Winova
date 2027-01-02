@@ -1467,13 +1467,18 @@ impl Desktop {
                     self.top_offset
                 );
             }
+            let border = if self.dark {
+                rgba(255, 255, 255, 145)
+            } else {
+                rgba(255, 255, 255, 185)
+            };
             let visual = rounded(
                 c,
                 (shell::LABEL_WIDTH * scale).round(),
                 ((shell::CELL_H - 8.0) * scale).round(),
                 8.0 * scale,
                 wash,
-                None,
+                Some(border),
             )?;
             visual.SetOffset(Vector3::new(
                 (left * scale + 6.0 * scale).round(),
@@ -1887,7 +1892,6 @@ impl Desktop {
                         0,
                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                     );
-                    rebind = true;
                     moved.push("apps-under");
                     let mut owner = 0u32;
                     GetWindowThreadProcessId(anchor, Some(&mut owner));
@@ -1937,7 +1941,6 @@ impl Desktop {
                         .map(|above| above.0.is_null() || desktop_chain_window(above))
                         .unwrap_or(true);
                     if !(at_bottom && above_ok) {
-                        rebind = true;
                         moved.push(if at_bottom { "above-ok" } else { "at-bottom" });
                         let _ = SetWindowPos(
                             self.hwnd,
@@ -1983,7 +1986,6 @@ impl Desktop {
                     let after = chain_reference(GetWindow(anchor, GW_HWNDPREV).unwrap_or_default())
                         .unwrap_or(anchor);
                     if !below_layer(self.hwnd, anchor) {
-                        rebind = true;
                         moved.push("above-anchor");
                         let _ = SetWindowPos(
                             self.hwnd,
@@ -2005,7 +2007,6 @@ impl Desktop {
         // stopped receiving clicks. Idempotent: it returns early when the
         // window above the anchor already is the hit layer.
         if self.reseat_hit() {
-            rebind = true;
             moved.push("hit");
         }
         // …and the drawing layer has to sit directly *under* the catcher.
@@ -2015,7 +2016,6 @@ impl Desktop {
         // lands under it — and the band paints over that card, which is why a
         // different widget showed above the selection box on every drag.
         if self.seat_under_hit() {
-            rebind = true;
             moved.push("under-hit");
         }
         // The cards hang under this layer; after the layer moves they have to
@@ -2057,7 +2057,6 @@ impl Desktop {
         if let Some(host) = wallpaper_host()
             && !below_layer(self.hwnd, host)
         {
-            rebind = true;
             moved.push("wallpaper");
             // Against the wash when it is where it belongs, so the wallpaper
             // does not land on top of it and swallow the tint.

@@ -34,6 +34,7 @@ use muelle_ui::SHEET_RADIUS;
 
 use crate::panel_clock::PanelClock;
 use muelle_shell::{
+    bluetooth_battery::{self, BluetoothDevice, DeviceKind},
     brightness::Display,
     launcher,
     radios::{self, Networks, RadioPower, Radios},
@@ -113,6 +114,10 @@ const SHOW_MS: u32 = 16;
 const WATCH_MS: u32 = 55;
 const ANIM_TIMER: usize = 1;
 const WATCH_TIMER: usize = 2;
+/// Long-press threshold on the Bluetooth round button to morph into the
+/// macOS-style Bluetooth device detail sheet.
+const BT_HOLD_TIMER: usize = 3;
+const BT_HOLD_MS: u32 = 320;
 
 const STATUS_CHANGED: u32 = 0x8000 + 71;
 const MEDIA_CHANGED: u32 = 0x8000 + 72;
@@ -122,6 +127,7 @@ const CLOSE_ASKS: u32 = 0x8000 + 74;
 /// The menu bar asked for the card to come or go.
 const TOGGLE_ASKS: u32 = 0x8000 + 75;
 const THEME_ASKS: u32 = 0x8000 + 76;
+const BT_CHANGED: u32 = 0x8000 + 77;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 /// The radios the control centre can switch, read on a worker.
@@ -266,6 +272,15 @@ enum Id {
     WifiJoin(usize),
     MoreNetworks,
     WifiSettings,
+    /// Back header inside the Bluetooth detail sheet.
+    BluetoothBack,
+    /// The radio switch at the top of the Bluetooth detail sheet.
+    BluetoothSwitch,
+    /// Clicking a paired Bluetooth device row in the detail sheet.
+    BluetoothDevice(usize),
+    /// Footer links in the Bluetooth detail sheet.
+    BluetoothSettings,
+    PhoneSettings,
 }
 
 /// The two sliders, told apart when a drag is in progress.
@@ -397,6 +412,12 @@ enum Sheet {
     Closing,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SheetKind {
+    Wifi,
+    Bluetooth,
+}
+
 struct Center {
     hwnd: HWND,
     /// Held for as long as the window exists: dropping the target unbinds the
@@ -443,9 +464,18 @@ struct Center {
     shown_at: Instant,
     animating: bool,
     sheet_state: Sheet,
+    sheet_kind: SheetKind,
     sheet_progress: f32,
     /// When the current grow started, for the gooey outline's own timing.
     sheet_started: Option<Instant>,
+    /// Long-press tracking on the Bluetooth round toggle.
+    bt_hold_active: bool,
+    bt_hold_opened: bool,
+    /// Always-on Bluetooth device watcher (paired + connected + charging).
+    bt_watch: Option<bluetooth_battery::Watch>,
+    bt_devices: Vec<BluetoothDevice>,
+    bt_seen_initialized: bool,
+    bt_known_connected: std::collections::HashSet<String>,
 
     layout: Layout,
     config: crate::control_layout::ControlConfig,
@@ -1300,12 +1330,13 @@ impl Center {
         labels: &mut Vec<LabelBrush>,
     ) -> Result<()> {
         let c = self.compositor.clone();
-        let (root, content, hover) = self.card(gfx, theme, rect, FOCUS_H / 2.0, true)?;
-        // A focused capsule used to tint the whole card and paint its label in
-        // the accent. Selection in this panel is one thing everywhere now: the
-        // disc behind the glyph turns white and the glyph takes the accent,
-        // exactly as the Wi-Fi capsule and Bluetooth do. Nothing else changes.
-        let (_, plate) = self.dot(&content, 30.0, 12.0, 11.0, self.focus)?;
+        let h = rect.bottom - rect.top;
+        let dot_d = 32.0;
+        let dot_y = ((h - dot_d) / 2.0).max(0.0);
+        // Full pill corners (`h / 2.0`) and vertically centered icon + label
+        // using the module's actual grid height `h` instead of hardcoded 52 px.
+        let (root, content, hover) = self.card(gfx, theme, rect, h / 2.0, true)?;
+        let (_, plate) = self.dot(&content, dot_d, 13.0, dot_y, self.focus)?;
         let moon = if self.focus {
             gfx.symbol_brush_tinted(
                 symbol::MOON_W,
@@ -1319,8 +1350,8 @@ impl Center {
             &c,
             &plate,
             &moon,
-            (self.px(30.0) - moon.width) / 2.0,
-            (self.px(30.0) - moon.height) / 2.0,
+            (self.px(dot_d) - moon.width) / 2.0,
+            (self.px(dot_d) - moon.height) / 2.0,
         )?;
         labels.push(moon);
         let caption = gfx.text_brush_weighted(
@@ -1334,8 +1365,8 @@ impl Center {
             &c,
             &content,
             &caption,
-            51.0 * self.scale,
-            ((FOCUS_H - 15.0) / 2.0) * self.scale,
+            54.0 * self.scale,
+            (self.px(h) - caption.height) / 2.0,
         )?;
         labels.push(caption);
         self.modules.Children()?.InsertAtTop(&root)?;
@@ -1769,13 +1800,32 @@ impl Center {
                 crate::hud::suppress(4000);
                 self.drag_to(x, y);
             }
+            Id::Bluetooth if !self.editing && self.sheet_state == Sheet::Closed => {
+                // Short tap (< 320 ms) toggles Bluetooth on release; holding
+                // >= 320 ms morphs out the macOS Bluetooth device detail sheet.
+                self.bt_hold_active = true;
+                self.bt_hold_opened = false;
+                unsafe {
+                    SetTimer(Some(self.hwnd), BT_HOLD_TIMER, BT_HOLD_MS, None);
+                }
+            }
             _ => self.activate(gfx, id)?,
         }
         Ok(())
     }
 
-    fn release(&mut self) -> Result<()> {
+    fn release(&mut self, gfx: &Gfx) -> Result<()> {
         self.left_down = false;
+        if self.bt_hold_active {
+            self.bt_hold_active = false;
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), BT_HOLD_TIMER);
+            }
+            if !self.bt_hold_opened {
+                self.activate(gfx, Id::Bluetooth)?;
+            }
+            self.bt_hold_opened = false;
+        }
         if let Some(which) = self.dragging.take() {
             // The value is already on screen; this writes it to the machine
             // once, at the end of the gesture, instead of forty times.
@@ -1977,6 +2027,35 @@ impl Center {
                 let _ = launcher::open("ms-settings:network-wifi");
                 self.hide()?;
             }
+            Id::BluetoothBack => {
+                self.close_sheet()?;
+            }
+            Id::BluetoothSwitch => {
+                let on = !self.radios.bluetooth.is_on();
+                if radios::set(RadioKind::Bluetooth, on) {
+                    self.radios.bluetooth = if on { RadioPower::On } else { RadioPower::Off };
+                    if let Some(w) = &self.bt_watch {
+                        w.request_refresh();
+                    }
+                } else {
+                    let _ = launcher::open("ms-settings:bluetooth");
+                }
+                self.reload_sheet(gfx)?;
+                self.rebuild(gfx)?;
+            }
+            Id::BluetoothDevice(_index) => {
+                // Direct user to Windows Bluetooth quick-connect for pairing/connection handoff.
+                let _ = launcher::open("ms-settings:bluetooth");
+                self.hide()?;
+            }
+            Id::BluetoothSettings => {
+                let _ = launcher::open("ms-settings:bluetooth");
+                self.hide()?;
+            }
+            Id::PhoneSettings => {
+                crate::island::open_settings_section("phone");
+                self.hide()?;
+            }
         }
         Ok(())
     }
@@ -1988,9 +2067,19 @@ impl Center {
         watch.send(track, control);
     }
 
-    /// Wi-Fi grows out of its capsule into a panel that covers the card. The
-    /// outline layer is the transition; the panel itself fades in behind it.
+    /// Wi-Fi or Bluetooth grows out into a detail sheet that covers the card.
     fn open_sheet(&mut self, gfx: &Gfx) -> Result<()> {
+        self.open_sheet_kind(gfx, SheetKind::Wifi)
+    }
+
+    fn open_sheet_kind(&mut self, gfx: &Gfx, kind: SheetKind) -> Result<()> {
+        self.sheet_kind = kind;
+        if kind == SheetKind::Bluetooth
+            && let Some(w) = &self.bt_watch
+        {
+            self.bt_devices = w.paired_devices();
+            w.request_refresh();
+        }
         if self.sheet_state == Sheet::Closed {
             self.sheet_state = Sheet::Growing;
             self.sheet_started = Some(Instant::now());
@@ -2223,8 +2312,11 @@ impl Center {
         // at 150 % the natural size had every label at 16 px inside a card a
         // fifth of the screen wide, which read as blown up rather than as a
         // control panel. Half the screen's height, slightly under native size.
+        // Compute zoom against the base (no-brightness) layout height so adding
+        // an optional display slider never shrinks the entire Control Center.
         let screen_height = (screen.bottom - screen.top) as f32 / scale;
-        let zoom = (screen_height * PANEL_SHARE / layout.height).clamp(0.80, 2.0);
+        let base_height = Layout::new(false).height;
+        let zoom = (screen_height * PANEL_SHARE / base_height).clamp(0.88, 2.0);
         let scale = scale * zoom;
         let brightness_percent = display.as_ref().map_or(60, Display::percent);
         // Two spare pixels: the right-hand column rounds to exactly the
@@ -2281,8 +2373,15 @@ impl Center {
             shown_at: Instant::now(),
             animating: false,
             sheet_state: Sheet::Closed,
+            sheet_kind: SheetKind::Wifi,
             sheet_progress: 0.0,
             sheet_started: None,
+            bt_hold_active: false,
+            bt_hold_opened: false,
+            bt_watch: bluetooth_battery::Watch::start(hwnd, BT_CHANGED),
+            bt_devices: Vec::new(),
+            bt_seen_initialized: false,
+            bt_known_connected: std::collections::HashSet::new(),
 
             layout,
             config: crate::control_layout::load(),
@@ -2334,17 +2433,35 @@ impl Center {
     /// glass whenever the radio was off or no network was saved. The list is
     /// capped at four rows, so this is bounded too.
     fn sheet_height(&self) -> f32 {
-        let rows = if self.radios.wifi.is_on() {
-            self.networks.list.len().min(4) as f32
-        } else {
-            0.0
-        };
-        SHEET_H_HEAD + 7.0 + rows * SHEET_ROW + 7.0 + SHEET_FOOT + 10.0
+        match self.sheet_kind {
+            SheetKind::Wifi => {
+                let rows = if self.radios.wifi.is_on() {
+                    self.networks.list.len().min(4) as f32
+                } else {
+                    0.0
+                };
+                SHEET_H_HEAD + 7.0 + rows * SHEET_ROW + 7.0 + SHEET_FOOT + 10.0
+            }
+            SheetKind::Bluetooth => {
+                if !self.radios.bluetooth.is_on() {
+                    return 52.0 + 1.0 + 72.0 + 1.0 + 38.0;
+                }
+                let count = self.bt_devices.len().min(6);
+                let body = if count == 0 {
+                    68.0
+                } else {
+                    24.0 + count as f32 * 40.0 + 6.0
+                };
+                52.0 + 1.0 + body + 1.0 + 38.0
+            }
+        }
     }
 
-    /// The Wi-Fi panel: the capsule's identity at the top, a switch for the
-    /// radio, the networks the service lists, and two ways into Settings.
+    /// Rebuilds whichever sub-sheet (Wi-Fi or Bluetooth) is currently active.
     fn reload_sheet(&mut self, gfx: &Gfx) -> Result<()> {
+        if self.sheet_kind == SheetKind::Bluetooth {
+            return self.reload_bluetooth_sheet(gfx);
+        }
         let theme = self.theme();
         let c = self.compositor.clone();
         // The panel is rebuilt on every radio/media/theme change. Without this
@@ -2468,6 +2585,449 @@ impl Center {
         let mut y = SHEET_H_HEAD;
         let row_hits = self.sheet_rows(&c, gfx, &content, &mut y, &mut labels, on)?;
         self.sheet_hits.extend(row_hits);
+
+        self._labels.extend(labels);
+        Ok(())
+    }
+
+    /// macOS Control Center Bluetooth detail sheet (opened by long-pressing
+    /// the Bluetooth round toggle >= 320 ms). Shows back chevron + title +
+    /// pill switch, paired devices (connected pinned on top with circular blue
+    /// medallion, tabular battery %, miniature battery bar & charging bolt),
+    /// and footer links to Windows Bluetooth Settings & Winova Phone Sync.
+    fn reload_bluetooth_sheet(&mut self, gfx: &Gfx) -> Result<()> {
+        let theme = self.theme();
+        let c = self.compositor.clone();
+        self.sheet_hits.clear();
+
+        let height = self.sheet_height();
+        if self.wifi_panel.is_none() {
+            let panel = c.CreateContainerVisual()?;
+            panel.SetIsVisible(false)?;
+            self.sheet.Children()?.InsertAtTop(&panel)?;
+            self.wifi_panel = Some(panel);
+        }
+        let Some(panel) = self.wifi_panel.clone() else {
+            return Ok(());
+        };
+        panel.SetSize(Vector2::new(self.px(WIDTH), self.px(height)))?;
+
+        let rect = Rect::new(0.0, 0.0, WIDTH, height);
+        let (card, content, _) = self.card(gfx, &theme, rect, 24.0, false)?;
+        panel.Children()?.RemoveAll()?;
+        panel.Children()?.InsertAtTop(&card)?;
+
+        let mut labels: Vec<LabelBrush> = Vec::new();
+        let on = self.radios.bluetooth.is_on();
+        let accent_blue = if self.dark {
+            rgb(0x0A, 0x84, 0xFF)
+        } else {
+            rgb(0x00, 0x7A, 0xFF)
+        };
+        let sub_ink = self.palette.sub;
+
+        let scale = self.scale;
+        let rule_color = self.palette.rule;
+        let draw_rule = |at: f32| -> Result<()> {
+            let geometry = c.CreateRoundedRectangleGeometry()?;
+            geometry.SetSize(Vector2::new(((WIDTH - 24.0) * scale).round(), 1.0))?;
+            let sprite = c.CreateSpriteShapeWithGeometry(&geometry)?;
+            sprite.SetFillBrush(&c.CreateColorBrushWithColor(rule_color)?)?;
+            let visual = c.CreateShapeVisual()?;
+            visual.SetSize(Vector2::new(((WIDTH - 24.0) * scale).round(), 1.0))?;
+            visual.SetOffset(Vector3::new((12.0 * scale).round(), (at * scale).round(), 0.0))?;
+            visual.Shapes()?.Append(&sprite)?;
+            content.InsertAtTop(&visual)?;
+            Ok(())
+        };
+
+        // Header: `‹  蓝牙` on left + macOS pill switch on right
+        let head_h = 52.0;
+        let chev = gfx.text_brush_colored(
+            "‹",
+            self.scale,
+            18.0,
+            Weight::Semibold,
+            sub_ink,
+        )?;
+        put(
+            &c,
+            &content,
+            &chev,
+            self.px(14.0),
+            (self.px(head_h) - chev.height) / 2.0 - self.px(1.0),
+        )?;
+        labels.push(chev);
+
+        let title = gfx.text_brush_weighted(
+            "蓝牙",
+            self.scale,
+            15.0,
+            Weight::Semibold,
+            self.palette.ink,
+        )?;
+        put(
+            &c,
+            &content,
+            &title,
+            self.px(32.0),
+            (self.px(head_h) - title.height) / 2.0,
+        )?;
+        labels.push(title);
+
+        let track_w = self.px(40.0);
+        let track_h = self.px(24.0);
+        let switch_left = self.px(WIDTH - 16.0) - track_w;
+        let switch_top = (self.px(head_h) - track_h) / 2.0;
+        let track_geometry = c.CreateRoundedRectangleGeometry()?;
+        track_geometry.SetSize(Vector2::new(track_w, track_h))?;
+        track_geometry.SetCornerRadius(Vector2::new(track_h / 2.0, track_h / 2.0))?;
+        let track_shape = c.CreateSpriteShapeWithGeometry(&track_geometry)?;
+        track_shape.SetFillBrush(&c.CreateColorBrushWithColor(if on {
+            accent_blue
+        } else {
+            self.palette.rail
+        })?)?;
+        let track = c.CreateShapeVisual()?;
+        track.SetSize(Vector2::new(track_w, track_h))?;
+        track.SetOffset(Vector3::new(switch_left, switch_top, 0.0))?;
+        track.Shapes()?.Append(&track_shape)?;
+        content.InsertAtTop(&track)?;
+
+        let knob_d = track_h - self.px(4.0);
+        let knob_geometry = c.CreateRoundedRectangleGeometry()?;
+        knob_geometry.SetSize(Vector2::new(knob_d, knob_d))?;
+        knob_geometry.SetCornerRadius(Vector2::new(knob_d / 2.0, knob_d / 2.0))?;
+        let knob_shape = c.CreateSpriteShapeWithGeometry(&knob_geometry)?;
+        knob_shape.SetFillBrush(&c.CreateColorBrushWithColor(rgb(255, 255, 255))?)?;
+        let knob = c.CreateShapeVisual()?;
+        knob.SetSize(Vector2::new(knob_d, knob_d))?;
+        knob.SetOffset(Vector3::new(
+            switch_left + if on { track_w - knob_d - self.px(2.0) } else { self.px(2.0) },
+            switch_top + self.px(2.0),
+            0.0,
+        ))?;
+        knob.Shapes()?.Append(&knob_shape)?;
+        content.InsertAtTop(&knob)?;
+
+        self.sheet_hits.push(Hit {
+            rect: Rect::new((switch_left / self.scale) - 6.0, 0.0, 56.0, head_h),
+            id: Id::BluetoothSwitch,
+        });
+        self.sheet_hits.push(Hit {
+            rect: Rect::new(0.0, 0.0, (switch_left / self.scale) - 6.0, head_h),
+            id: Id::BluetoothBack,
+        });
+
+        let mut y = head_h;
+        draw_rule(y)?;
+        y += 1.0;
+
+        if !on {
+            let msg = gfx.text_brush_colored(
+                "蓝牙已关闭",
+                self.scale,
+                LABEL,
+                Weight::Medium,
+                sub_ink,
+            )?;
+            put(
+                &c,
+                &content,
+                &msg,
+                (self.px(WIDTH) - msg.width) / 2.0,
+                self.px(y + 18.0),
+            )?;
+            labels.push(msg);
+            let hint = gfx.text_brush_colored(
+                "开启后将显示已配对的设备",
+                self.scale,
+                MICRO,
+                Weight::Regular,
+                sub_ink,
+            )?;
+            put(
+                &c,
+                &content,
+                &hint,
+                (self.px(WIDTH) - hint.width) / 2.0,
+                self.px(y + 40.0),
+            )?;
+            labels.push(hint);
+            y += 72.0;
+        } else if self.bt_devices.is_empty() {
+            let msg = gfx.text_brush_colored(
+                "暂无已配对设备",
+                self.scale,
+                LABEL,
+                Weight::Medium,
+                sub_ink,
+            )?;
+            put(
+                &c,
+                &content,
+                &msg,
+                (self.px(WIDTH) - msg.width) / 2.0,
+                self.px(y + 24.0),
+            )?;
+            labels.push(msg);
+            y += 68.0;
+        } else {
+            let sec = gfx.text_brush_colored(
+                "设备",
+                self.scale,
+                11.0,
+                Weight::Semibold,
+                sub_ink,
+            )?;
+            put(&c, &content, &sec, self.px(16.0), self.px(y + 6.0))?;
+            labels.push(sec);
+            y += 24.0;
+
+            let devices = self.bt_devices.clone();
+            for (idx, dev) in devices.iter().take(6).enumerate() {
+                let row_h = 40.0;
+                let row_y = y;
+
+                // Circular medallion: macOS system blue when connected, subtle neutral when paired/offline
+                let med = self.px(28.0);
+                let med_x = self.px(14.0);
+                let med_y = self.px(row_y) + (self.px(row_h) - med) / 2.0;
+                let mg = c.CreateRoundedRectangleGeometry()?;
+                mg.SetSize(Vector2::new(med, med))?;
+                mg.SetCornerRadius(Vector2::new(med / 2.0, med / 2.0))?;
+                let ms = c.CreateSpriteShapeWithGeometry(&mg)?;
+                ms.SetFillBrush(&c.CreateColorBrushWithColor(if dev.connected {
+                    accent_blue
+                } else if self.dark {
+                    rgba(255, 255, 255, 26)
+                } else {
+                    rgba(0, 0, 0, 20)
+                })?)?;
+                let mv = c.CreateShapeVisual()?;
+                mv.SetSize(Vector2::new(med, med))?;
+                mv.SetOffset(Vector3::new(med_x, med_y, 0.0))?;
+                mv.Shapes()?.Append(&ms)?;
+                content.InsertAtTop(&mv)?;
+
+                // Device kind glyph inside medallion (Segoe MDL2 / Fluent icons)
+                let glyph_char = match dev.kind {
+                    DeviceKind::Audio => '\u{E7F6}',
+                    DeviceKind::Input => '\u{E962}',
+                    DeviceKind::Phone => '\u{E8EA}',
+                    DeviceKind::Wearable => '\u{E916}',
+                    DeviceKind::Other => '\u{E702}',
+                };
+                let glyph_ink = if dev.connected {
+                    crate::gfx::Ink::Light
+                } else {
+                    self.palette.ink
+                };
+                let g_brush = gfx.glyph_brush(&[(glyph_char, 1.0)], self.scale * 0.72, glyph_ink)?;
+                put(
+                    &c,
+                    &content,
+                    &g_brush,
+                    med_x + (med - g_brush.width) / 2.0,
+                    med_y + (med - g_brush.height) / 2.0,
+                )?;
+                labels.push(g_brush);
+
+                // Right-side telemetry: battery % + miniature battery bar + charging bolt
+                let right_edge = self.px(WIDTH - 14.0);
+                let text_limit;
+                if dev.connected {
+                    if let Some(pct) = dev.battery {
+                        // Miniature macOS battery outline + fill bar
+                        let bw = self.px(21.0);
+                        let bh = self.px(10.0);
+                        let nub_w = self.px(2.0);
+                        let bx = right_edge - bw - nub_w - self.px(1.5);
+                        let by = self.px(row_y) + (self.px(row_h) - bh) / 2.0;
+
+                        let body_g = c.CreateRoundedRectangleGeometry()?;
+                        body_g.SetSize(Vector2::new(bw, bh))?;
+                        body_g.SetCornerRadius(Vector2::new(self.px(3.0), self.px(3.0)))?;
+                        let body_s = c.CreateSpriteShapeWithGeometry(&body_g)?;
+                        body_s.SetStrokeBrush(&c.CreateColorBrushWithColor(sub_ink)?)?;
+                        body_s.SetStrokeThickness(1.0)?;
+                        let body_v = c.CreateShapeVisual()?;
+                        body_v.SetSize(Vector2::new(bw, bh))?;
+                        body_v.SetOffset(Vector3::new(bx, by, 0.0))?;
+                        body_v.Shapes()?.Append(&body_s)?;
+                        content.InsertAtTop(&body_v)?;
+
+                        // Terminal nub
+                        let nub_h = self.px(4.0);
+                        let nub_g = c.CreateRoundedRectangleGeometry()?;
+                        nub_g.SetSize(Vector2::new(nub_w, nub_h))?;
+                        nub_g.SetCornerRadius(Vector2::new(1.0, 1.0))?;
+                        let nub_s = c.CreateSpriteShapeWithGeometry(&nub_g)?;
+                        nub_s.SetFillBrush(&c.CreateColorBrushWithColor(sub_ink)?)?;
+                        let nub_v = c.CreateShapeVisual()?;
+                        nub_v.SetSize(Vector2::new(nub_w, nub_h))?;
+                        nub_v.SetOffset(Vector3::new(bx + bw + 1.0, by + (bh - nub_h) / 2.0, 0.0))?;
+                        nub_v.Shapes()?.Append(&nub_s)?;
+                        content.InsertAtTop(&nub_v)?;
+
+                        // Battery fill bar
+                        let inner_max = (bw - self.px(3.5)).max(2.0);
+                        let fill_w = (inner_max * f32::from(pct.min(100)) / 100.0).max(2.0);
+                        let fill_h = (bh - self.px(3.5)).max(2.0);
+                        let fill_col = if dev.charging {
+                            rgb(0x30, 0xD1, 0x58)
+                        } else if pct <= 20 {
+                            rgb(0xFF, 0x45, 0x3A)
+                        } else {
+                            rgb(0x30, 0xD1, 0x58)
+                        };
+                        let fg = c.CreateRoundedRectangleGeometry()?;
+                        fg.SetSize(Vector2::new(fill_w, fill_h))?;
+                        fg.SetCornerRadius(Vector2::new(self.px(1.5), self.px(1.5)))?;
+                        let fs = c.CreateSpriteShapeWithGeometry(&fg)?;
+                        fs.SetFillBrush(&c.CreateColorBrushWithColor(fill_col)?)?;
+                        let fv = c.CreateShapeVisual()?;
+                        fv.SetSize(Vector2::new(fill_w, fill_h))?;
+                        fv.SetOffset(Vector3::new(bx + self.px(1.8), by + (bh - fill_h) / 2.0, 0.0))?;
+                        fv.Shapes()?.Append(&fs)?;
+                        content.InsertAtTop(&fv)?;
+
+                        let pct_str = if dev.charging {
+                            format!("⚡ {pct}%")
+                        } else {
+                            format!("{pct}%")
+                        };
+                        let pct_lbl = gfx.text_brush_colored(
+                            &pct_str,
+                            self.scale,
+                            MICRO,
+                            Weight::Medium,
+                            if dev.charging { rgb(0x30, 0xD1, 0x58) } else { sub_ink },
+                        )?;
+                        let px_left = bx - self.px(6.0) - pct_lbl.width;
+                        put(
+                            &c,
+                            &content,
+                            &pct_lbl,
+                            px_left,
+                            self.px(row_y) + (self.px(row_h) - pct_lbl.height) / 2.0,
+                        )?;
+                        text_limit = (px_left - self.px(54.0)).max(self.px(80.0));
+                        labels.push(pct_lbl);
+                    } else {
+                        let st_text = if dev.charging { "充电中 ⚡" } else { "已连接" };
+                        let st_lbl = gfx.text_brush_colored(
+                            st_text,
+                            self.scale,
+                            MICRO,
+                            Weight::Regular,
+                            if dev.charging { rgb(0x30, 0xD1, 0x58) } else { sub_ink },
+                        )?;
+                        let st_x = right_edge - st_lbl.width;
+                        put(
+                            &c,
+                            &content,
+                            &st_lbl,
+                            st_x,
+                            self.px(row_y) + (self.px(row_h) - st_lbl.height) / 2.0,
+                        )?;
+                        text_limit = (st_x - self.px(54.0)).max(self.px(80.0));
+                        labels.push(st_lbl);
+                    }
+                } else {
+                    let st_lbl = gfx.text_brush_colored(
+                        "未连接",
+                        self.scale,
+                        MICRO,
+                        Weight::Regular,
+                        sub_ink,
+                    )?;
+                    let st_x = right_edge - st_lbl.width;
+                    put(
+                        &c,
+                        &content,
+                        &st_lbl,
+                        st_x,
+                        self.px(row_y) + (self.px(row_h) - st_lbl.height) / 2.0,
+                    )?;
+                    text_limit = (st_x - self.px(54.0)).max(self.px(80.0));
+                    labels.push(st_lbl);
+                }
+
+                // Device name
+                let name_lbl = gfx.text_brush_fitted(
+                    &dev.name,
+                    self.scale,
+                    CAPTION,
+                    dev.connected,
+                    self.palette.ink,
+                    text_limit,
+                )?;
+                let name_v = put(
+                    &c,
+                    &content,
+                    &name_lbl,
+                    self.px(50.0),
+                    self.px(row_y) + (self.px(row_h) - name_lbl.height) / 2.0,
+                )?;
+                if !dev.connected {
+                    name_v.SetOpacity(0.65)?;
+                }
+                labels.push(name_lbl);
+
+                self.sheet_hits.push(Hit {
+                    rect: Rect::new(8.0, row_y, WIDTH - 16.0, row_h),
+                    id: Id::BluetoothDevice(idx),
+                });
+                y += row_h;
+            }
+            y += 6.0;
+        }
+
+        draw_rule(y)?;
+        y += 1.0;
+
+        // Footer: `蓝牙设置…` (left) & `手机互联…` (right)
+        let foot_h = 38.0;
+        let bt_set = gfx.text_brush_weighted(
+            "蓝牙设置…",
+            self.scale,
+            CAPTION,
+            Weight::Regular,
+            self.palette.ink,
+        )?;
+        put(
+            &c,
+            &content,
+            &bt_set,
+            self.px(16.0),
+            self.px(y) + (self.px(foot_h) - bt_set.height) / 2.0,
+        )?;
+        labels.push(bt_set);
+        self.sheet_hits.push(Hit {
+            rect: Rect::new(0.0, y, WIDTH / 2.0, foot_h),
+            id: Id::BluetoothSettings,
+        });
+
+        let phone_set = gfx.text_brush_weighted(
+            "手机互联…",
+            self.scale,
+            CAPTION,
+            Weight::Regular,
+            self.palette.ink,
+        )?;
+        put(
+            &c,
+            &content,
+            &phone_set,
+            self.px(WIDTH - 16.0) - phone_set.width,
+            self.px(y) + (self.px(foot_h) - phone_set.height) / 2.0,
+        )?;
+        labels.push(phone_set);
+        self.sheet_hits.push(Hit {
+            rect: Rect::new(WIDTH / 2.0, y, WIDTH / 2.0, foot_h),
+            id: Id::PhoneSettings,
+        });
 
         self._labels.extend(labels);
         Ok(())
@@ -2736,7 +3296,7 @@ unsafe extern "system" fn center_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            with_center(|center, _| center.release());
+            with_center(|center, gfx| center.release(gfx));
             // SAFETY: Balances the capture taken on mouse-down.
             unsafe {
                 let _ = ReleaseCapture();
@@ -2796,6 +3356,56 @@ unsafe extern "system" fn center_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 {
                     let _ = center.watch_outside();
                 }
+            });
+            LRESULT(0)
+        }
+        WM_TIMER if w.0 == BT_HOLD_TIMER => {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), BT_HOLD_TIMER);
+            }
+            with_center(|center, gfx| {
+                if center.bt_hold_active && center.left_down && center.open {
+                    center.bt_hold_opened = true;
+                    center.open_sheet_kind(gfx, SheetKind::Bluetooth)?;
+                }
+                Ok(())
+            });
+            LRESULT(0)
+        }
+        BT_CHANGED => {
+            with_center(|center, gfx| {
+                let Some(watch) = &center.bt_watch else {
+                    return Ok(());
+                };
+                let paired = watch.paired_devices();
+                let current_connected: std::collections::HashSet<String> = paired
+                    .iter()
+                    .filter(|d| d.connected)
+                    .map(|d| d.id.clone())
+                    .collect();
+                if center.bt_seen_initialized && !crate::sidecars::bt_sync_enabled() {
+                    for dev in &paired {
+                        if dev.connected
+                            && dev.kind == DeviceKind::Phone
+                            && !center.bt_known_connected.contains(&dev.id)
+                        {
+                            crate::island::show_bt_feature_prompt(
+                                dev.id.clone(),
+                                dev.name.clone(),
+                            );
+                        }
+                    }
+                }
+                center.bt_seen_initialized = true;
+                center.bt_known_connected = current_connected;
+                center.bt_devices = paired;
+                if center.open
+                    && center.sheet_state != Sheet::Closed
+                    && center.sheet_kind == SheetKind::Bluetooth
+                {
+                    center.reload_sheet(gfx)?;
+                }
+                Ok(())
             });
             LRESULT(0)
         }

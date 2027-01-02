@@ -9,6 +9,7 @@
 //! alive between openings.
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -24,7 +25,7 @@ use windows::Win32::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowW, GetWindowRect,
             HWND_TOPMOST, IDC_ARROW, LoadCursorW, PostMessageW, RegisterClassW, SetWindowPos,
             SWP_NOACTIVATE, SWP_NOSIZE, WM_CAPTURECHANGED, WM_KILLFOCUS, WM_LBUTTONDOWN,
-            WM_LBUTTONUP, WM_MOUSEMOVE, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            WM_LBUTTONUP, WM_MOUSEMOVE, WNDCLASSW, WS_EX_LAYERED,
             WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
         },
     },
@@ -97,6 +98,10 @@ thread_local! {
     static GALLERY: RefCell<Option<Gallery>> = const { RefCell::new(None) };
 }
 
+static GALLERY_OPEN: AtomicBool = AtomicBool::new(false);
+const ANIM_TIMER: usize = 2;
+const ANIM_DURATION_MS: f32 = 170.0;
+
 struct Gallery {
     window: Layered,
     x: i32,
@@ -111,6 +116,10 @@ struct Gallery {
     /// When the capture was taken. `None` until `WM_ARM` has run, and losing
     /// the capture before `ARM_GRACE` has passed is not a dismissal.
     armed: Option<Instant>,
+    /// Entrance animation start time (unified with Super Search slide-fade).
+    opened_at: Instant,
+    frame_bgra: Vec<u8>,
+    frame_size: (i32, i32),
 }
 
 /// The card on its way to the desktop.
@@ -138,24 +147,26 @@ impl Ghost {
 }
 
 pub fn visible() -> bool {
-    GALLERY.with(|cell| cell.borrow().is_some())
+    GALLERY_OPEN.load(Ordering::Acquire)
 }
 
 pub fn close() {
+    GALLERY_OPEN.store(false, Ordering::Release);
     let previous = GALLERY.with(|cell| cell.borrow_mut().take());
     if let Some(gallery) = previous {
         // SAFETY: our own window; releasing a capture we may or may not hold is
         // a no-op, and both windows are ours to destroy.
         unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(
+                Some(gallery.window.hwnd()),
+                ANIM_TIMER,
+            );
             if gallery.armed.is_some() {
                 let _ = ReleaseCapture();
             }
             if let Some(ghost) = gallery.ghost {
                 ghost.discard();
             }
-            // `Layered` owns the bitmap, not the window: hiding it and dropping
-            // the struct left one hidden `WinovaWidgetGallery` behind on every
-            // open. The class is per-process, so a new one is cheap.
             let _ = DestroyWindow(gallery.window.hwnd());
         }
     }
@@ -204,19 +215,23 @@ pub fn open(gfx: &Gfx, dark: bool) -> Result<()> {
         press: None,
         ghost: None,
         armed: None,
+        opened_at: Instant::now(),
+        frame_bgra: Vec::new(),
+        frame_size: (0, 0),
     };
-    gallery.present_frame(gfx)?;
-    // The capture, not the focus: the desktop's click layer activates nothing,
-    // so "clicked somewhere else" would otherwise never reach this window.
-    //
-    // Posted, not taken here: this runs inside the command the desktop menu
-    // dispatched, and that menu releases its capture when it closes a moment
-    // later. Taking the capture first meant losing it to that release, i.e.
-    // `WM_CAPTURECHANGED` — the panel closed on the frame it was opened on.
-    // One trip through the queue puts the capture after the menu is gone.
-    // SAFETY: our own window, shown by `present_frame`.
+    GALLERY_OPEN.store(true, Ordering::Release);
+    gallery.present_frame_animated(gfx, !muelle_shell::system::reduce_motion())?;
     unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(gallery.window.hwnd());
         let _ = PostMessageW(Some(gallery.window.hwnd()), WM_ARM, WPARAM(0), LPARAM(0));
+        if !muelle_shell::system::reduce_motion() {
+            windows::Win32::UI::WindowsAndMessaging::SetTimer(
+                Some(gallery.window.hwnd()),
+                ANIM_TIMER,
+                16,
+                None,
+            );
+        }
     }
     GALLERY.with(|cell| *cell.borrow_mut() = Some(gallery));
     super::refresh_all();
@@ -234,6 +249,10 @@ impl Gallery {
 
     /// Redraws the panel and hands it to Windows in one call.
     fn present_frame(&mut self, gfx: &Gfx) -> Result<()> {
+        self.present_frame_animated(gfx, false)
+    }
+
+    fn present_frame_animated(&mut self, gfx: &Gfx, initial_fade: bool) -> Result<()> {
         let (width, height, scale, dark) = (
             (WIDTH * self.scale).round(),
             (HEIGHT * self.scale).round(),
@@ -242,7 +261,7 @@ impl Gallery {
         );
         // The glass is taken before the window is shown: once it is on screen,
         // what is behind it is the panel itself.
-        let glass_on = muelle_shell::system::transparency_enabled();
+        let glass_on = muelle_shell::system::transparency_enabled() && crate::effects::tier().materials();
         let shot = if glass_on {
             backdrop::capture(self.x, self.y, width as i32, height as i32)
         } else {
@@ -256,8 +275,21 @@ impl Gallery {
             (0.0, 0.0),
             |canvas| paint(canvas, width, height, dark, glass_on, shot.as_ref(), &present),
         )?;
-        self.window
-            .present(self.x, self.y, width as i32, height as i32, &pixels)
+        self.frame_size = (width as i32, height as i32);
+        self.frame_bgra = pixels;
+        let (dy, alpha) = if initial_fade {
+            ((14.0 * self.scale).round() as i32, 24u8)
+        } else {
+            (0, 255u8)
+        };
+        self.window.present_alpha(
+            self.x,
+            self.y + dy,
+            self.frame_size.0,
+            self.frame_size.1,
+            &self.frame_bgra,
+            alpha,
+        )
     }
 }
 
@@ -730,33 +762,82 @@ unsafe extern "system" fn gallery_proc(
             close();
             LRESULT(0)
         }
-        WM_LBUTTONDOWN => {
-            let point = screen_point(hwnd, lparam);
-            let outside = GALLERY.with(|cell| {
-                let mut slot = cell.borrow_mut();
+        windows::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam.0 == ANIM_TIMER => {
+            let done = GALLERY.with(|cell| {
+                let Ok(mut slot) = cell.try_borrow_mut() else {
+                    return true;
+                };
                 let Some(gallery) = slot.as_mut() else {
                     return true;
+                };
+                let elapsed = gallery.opened_at.elapsed().as_secs_f32() * 1000.0;
+                let t = (elapsed / ANIM_DURATION_MS).clamp(0.0, 1.0);
+                let ease = 1.0 - (1.0 - t).powi(3);
+                let dy = ((1.0 - ease) * 14.0 * gallery.scale).round() as i32;
+                let alpha = (ease * 255.0).round().clamp(1.0, 255.0) as u8;
+                if !gallery.frame_bgra.is_empty() && gallery.frame_size.0 > 0 {
+                    let _ = gallery.window.present_alpha(
+                        gallery.x,
+                        gallery.y + dy,
+                        gallery.frame_size.0,
+                        gallery.frame_size.1,
+                        &gallery.frame_bgra,
+                        alpha,
+                    );
+                }
+                t >= 1.0
+            });
+            if done {
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(hwnd), ANIM_TIMER);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let point = screen_point(hwnd, lparam);
+            enum PressResult {
+                Outside,
+                SwitchStyle(super::WidgetStyle),
+                Card,
+            }
+            let result = GALLERY.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                let Some(gallery) = slot.as_mut() else {
+                    return PressResult::Outside;
                 };
                 let (x, y) = (
                     (point.x - gallery.x) as f32 / gallery.scale,
                     (point.y - gallery.y) as f32 / gallery.scale,
                 );
                 if x < 0.0 || y < 0.0 || x > WIDTH || y > HEIGHT {
-                    return true;
+                    return PressResult::Outside;
                 }
                 if let Some(style) = style_hit_at(x, y) {
-                    super::set_global_style(style);
-                    crate::app::with_gfx(|gfx| {
-                        let _ = gallery.present_frame(gfx);
-                    });
-                    return false;
+                    return PressResult::SwitchStyle(style);
                 }
                 gallery.press = card_at(x, y).map(|index| (index, point));
-                false
+                PressResult::Card
             });
-            if outside {
-                close();
-                return LRESULT(0);
+            match result {
+                PressResult::Outside => {
+                    close();
+                }
+                PressResult::SwitchStyle(style) => {
+                    // Run outside `GALLERY.borrow_mut()` so `set_global_style`
+                    // and `refresh_all` never re-enter `GALLERY`!
+                    super::set_global_style(style);
+                    GALLERY.with(|cell| {
+                        if let Ok(mut slot) = cell.try_borrow_mut()
+                            && let Some(gallery) = slot.as_mut()
+                        {
+                            crate::app::with_gfx(|gfx| {
+                                let _ = gallery.present_frame(gfx);
+                            });
+                        }
+                    });
+                }
+                PressResult::Card => {}
             }
             LRESULT(0)
         }
@@ -1016,8 +1097,9 @@ fn ghost_window() -> Result<Layered> {
             lpszClassName: class,
             ..Default::default()
         });
+        // Allow activation so keyboard Escape always reaches `gallery_proc`.
         let hwnd = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class,
             w!("Winova Widget Drag"),
             WS_POPUP,

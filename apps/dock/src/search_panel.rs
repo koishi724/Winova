@@ -1539,10 +1539,10 @@ impl Panel {
         self.foot_rule
             .SetOffset(Vector3::new(0.0, top + body, 0.0))?;
 
-        let icon = self.px(16.0);
+        let icon = self.px(20.0);
         self.magnifier.SetSize(Vector2::new(icon, icon))?;
         self.magnifier.SetOffset(Vector3::new(
-            self.px(20.0),
+            self.px(18.0),
             ((field - icon) / 2.0).round(),
             0.0,
         ))?;
@@ -3322,7 +3322,16 @@ impl Panel {
         // end, and the end of a path is the folder — the part that tells two
         // entries apart. Application rows carry a shortcut path and get the same
         // treatment, so the two groups do not trim in different directions.
-        if matches!(hit, Hit::File(_) | Hit::App(_) | Hit::RecentDoc(_) | Hit::DirectPath { .. }) {
+        let is_content_snippet = if let Hit::File(index) = hit {
+            self.files
+                .get(*index)
+                .is_some_and(|f| self.content_snippets.contains_key(&f.path.to_ascii_lowercase()))
+        } else {
+            false
+        };
+        if !is_content_snippet
+            && matches!(hit, Hit::File(_) | Hit::App(_) | Hit::RecentDoc(_) | Hit::DirectPath { .. })
+        {
             sub = fit_path(&sub, text_max, SUB_SIZE * self.scale);
         }
         let icon_y = y + ((self.px(ROW_H) - icon) / 2.0).round();
@@ -3370,16 +3379,126 @@ impl Panel {
         let title_visual = self.sprite_at(&title, text_x, y + self.px(5.0))?;
         self.rows_layer.Children()?.InsertAtTop(&title_visual)?;
         if !sub.is_empty() {
-            let sub = self.gfx.text_brush_colored_fitted(
-                &sub,
+            let sub_y = y + self.px(25.0);
+            if is_content_snippet {
+                let raw_q = self.query.trim();
+                let keyword = raw_q
+                    .strip_prefix("in:")
+                    .or_else(|| raw_q.strip_prefix("IN:"))
+                    .or_else(|| raw_q.strip_prefix("内容:"))
+                    .unwrap_or(raw_q)
+                    .trim();
+                let _ = self.draw_highlighted_snippet(&sub, keyword, text_x, sub_y, text_max);
+            } else {
+                let sub = self.gfx.text_brush_colored_fitted(
+                    &sub,
+                    self.scale,
+                    SUB_SIZE,
+                    Weight::Regular,
+                    self.palette.ink3,
+                    text_max,
+                )?;
+                let sub_visual = self.sprite_at(&sub, text_x, sub_y)?;
+                self.rows_layer.Children()?.InsertAtTop(&sub_visual)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Renders a file-content match excerpt with the matched keyword
+    /// highlighted in semibold accent color (case-insensitive).
+    fn draw_highlighted_snippet(
+        &self,
+        snippet: &str,
+        keyword: &str,
+        start_x: f32,
+        y: f32,
+        max_w: f32,
+    ) -> Result<()> {
+        let clean = snippet.replace(['\r', '\n', '\t'], " ");
+        let clean = clean.trim();
+        let needle = keyword.to_lowercase();
+        let found = if !needle.is_empty() {
+            clean.to_lowercase().find(&needle)
+        } else {
+            None
+        };
+        let Some(pos) = found else {
+            let brush = self.gfx.text_brush_colored_fitted(
+                clean,
                 self.scale,
                 SUB_SIZE,
                 Weight::Regular,
                 self.palette.ink3,
-                text_max,
+                max_w,
             )?;
-            let sub_visual = self.sprite_at(&sub, text_x, y + self.px(25.0))?;
-            self.rows_layer.Children()?.InsertAtTop(&sub_visual)?;
+            let visual = self.sprite_at(&brush, start_x, y)?;
+            self.rows_layer.Children()?.InsertAtTop(&visual)?;
+            return Ok(());
+        };
+        // Find matching character span in `clean` safely on UTF-8 boundaries.
+        let lower = clean.to_lowercase();
+        let char_start = lower[..pos].chars().count();
+        let char_len = needle.chars().count();
+        let chars: Vec<char> = clean.chars().collect();
+        let prefix_chars = char_start.min(18);
+        let window_start = char_start.saturating_sub(prefix_chars);
+        let before: String = if window_start > 0 {
+            format!(
+                "…{}",
+                chars[window_start..char_start].iter().collect::<String>()
+            )
+        } else {
+            chars[..char_start].iter().collect()
+        };
+        let match_end = (char_start + char_len).min(chars.len());
+        let matched: String = chars[char_start..match_end].iter().collect();
+        let after: String = chars[match_end..].iter().collect();
+
+        let mut cursor_x = start_x;
+        let mut rem_w = max_w;
+
+        if !before.is_empty() && rem_w > 4.0 {
+            let b = self.gfx.text_brush_colored_fitted(
+                &before,
+                self.scale,
+                SUB_SIZE,
+                Weight::Regular,
+                self.palette.ink3,
+                rem_w,
+            )?;
+            let w = b.width;
+            let v = self.sprite_at(&b, cursor_x, y)?;
+            self.rows_layer.Children()?.InsertAtTop(&v)?;
+            cursor_x += w;
+            rem_w = (rem_w - w).max(0.0);
+        }
+        if !matched.is_empty() && rem_w > 4.0 {
+            let m = self.gfx.text_brush_colored_fitted(
+                &matched,
+                self.scale,
+                SUB_SIZE,
+                Weight::Semibold,
+                self.palette.accent,
+                rem_w,
+            )?;
+            let w = m.width;
+            let v = self.sprite_at(&m, cursor_x, y)?;
+            self.rows_layer.Children()?.InsertAtTop(&v)?;
+            cursor_x += w;
+            rem_w = (rem_w - w).max(0.0);
+        }
+        if !after.is_empty() && rem_w > 8.0 {
+            let a = self.gfx.text_brush_colored_fitted(
+                &after,
+                self.scale,
+                SUB_SIZE,
+                Weight::Regular,
+                self.palette.ink3,
+                rem_w,
+            )?;
+            let v = self.sprite_at(&a, cursor_x, y)?;
+            self.rows_layer.Children()?.InsertAtTop(&v)?;
         }
         Ok(())
     }

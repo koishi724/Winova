@@ -123,14 +123,14 @@ const DRAG_START: f32 = 9.0;
 const HOLD_TO_ARRANGE: Duration = Duration::from_millis(430);
 const ARRANGE_TIMER: usize = 4;
 /// How close to the window edge a dragged tile has to be for the grid to page
-/// along with it. Wide on purpose: "the left area of the screen" is where a
-/// tile gets carried to, not the last ninety pixels of it.
-const ARRANGE_EDGE: f32 = 150.0;
-/// Resting in the band this long turns the first page. Crossing it on the way
-/// to a corner must not, which is why it is not instant. Later turns do not
-/// wait again — the wait is what tells "I mean it" apart from "I passed by",
-/// and the user has already said it once.
-const EDGE_DWELL: Duration = Duration::from_millis(360);
+/// along with it. Generously wide so dragging toward either side turns pages
+/// comfortably without hugging the very last pixels.
+const ARRANGE_EDGE: f32 = 210.0;
+/// Resting in the band this long turns the first page.
+const EDGE_DWELL: Duration = Duration::from_millis(240);
+/// Minimum settle time before committing a new dodge slot during fast drags,
+/// preventing surrounding tiles from twitching back and forth.
+const DODGE_DEBOUNCE: Duration = Duration::from_millis(65);
 /// A pointer that stays in the band keeps turning pages, at this pace. Slower
 /// than one page per slide on purpose: at slide pace a held tile raced through
 /// four pages before the eye caught the first one.
@@ -318,6 +318,111 @@ fn has_active_os_composition(hwnd: HWND) -> bool {
         let _ = ImmReleaseContext(hwnd, context);
         bytes > 0
     }
+}
+
+/// Adds an executable or shortcut to Launchpad by placing a `.lnk` inside the
+/// user's Start Menu `Programs\Winova Apps` folder and notifying Launchpad to
+/// rescan immediately. Returns `Ok(true)` if added, `Ok(false)` if unsupported.
+pub fn add_app_from_path(path: &Path) -> Result<bool> {
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "exe" | "lnk" | "bat" | "cmd" | "url") {
+        return Ok(false);
+    }
+    let Some(appdata) = std::env::var_os("APPDATA") else {
+        return Ok(false);
+    };
+    let dest_dir = PathBuf::from(appdata)
+        .join("Microsoft")
+        .join("Windows")
+        .join("Start Menu")
+        .join("Programs")
+        .join("Winova Apps");
+    fs::create_dir_all(&dest_dir)?;
+
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("应用")
+        .to_owned();
+    if ext == "lnk" || ext == "url" {
+        if let Some(name) = path.file_name() {
+            let dest = dest_dir.join(name);
+            if dest != path {
+                fs::copy(path, &dest)?;
+            }
+        }
+    } else {
+        let _ = muelle_shell::file_actions::create_shortcut(path, &dest_dir)?;
+    }
+
+    if let Some(raw) = PAD_WINDOW.get().map(|w| w.load(Ordering::Acquire))
+        && raw != 0
+    {
+        // SAFETY: `PAD_WINDOW` holds our live Launchpad HWND.
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(raw as *mut core::ffi::c_void)),
+                APPS_CHANGED,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+    crate::island::push_event(winova_island_ipc::IslandEvent::Toast {
+        kind: winova_island_ipc::ToastKind::Info,
+        title: "已添加到启动台".to_owned(),
+        subtitle: stem,
+        duration_ms: 2800,
+    });
+    Ok(true)
+}
+
+/// Opens a native file dialog on a background thread so the user can pick an
+/// `.exe` or `.lnk` file to add to Launchpad.
+pub fn pick_and_add_app() {
+    std::thread::Builder::new()
+        .name("winova-launchpad-add-app".into())
+        .spawn(|| {
+            use windows::Win32::UI::Controls::Dialogs::{
+                GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
+                OPENFILENAMEW,
+            };
+            let mut file_buf = vec![0u16; 1024];
+            let filter: Vec<u16> =
+                "应用程序与快捷方式 (*.exe;*.lnk)\0*.exe;*.lnk\0所有文件 (*.*)\0*.*\0\0"
+                    .encode_utf16()
+                    .collect();
+            let title: Vec<u16> = "添加应用到启动台\0".encode_utf16().collect();
+            let mut ofn = OPENFILENAMEW {
+                lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+                lpstrFilter: windows::core::PCWSTR(filter.as_ptr()),
+                lpstrFile: windows::core::PWSTR(file_buf.as_mut_ptr()),
+                nMaxFile: file_buf.len() as u32,
+                lpstrTitle: windows::core::PCWSTR(title.as_ptr()),
+                Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+                ..Default::default()
+            };
+            // SAFETY: Valid `OPENFILENAMEW` with live backing buffers.
+            if !unsafe { GetOpenFileNameW(&mut ofn) }.as_bool() {
+                return;
+            }
+            let len = file_buf.iter().position(|&u| u == 0).unwrap_or(0);
+            if len == 0 {
+                return;
+            }
+            let picked = PathBuf::from(String::from_utf16_lossy(&file_buf[..len]));
+            if let Err(err) = add_app_from_path(&picked) {
+                eprintln!("winova: launchpad add app failed: {err:#}");
+            }
+        })
+        .ok();
 }
 
 static OPEN: AtomicBool = AtomicBool::new(false);
@@ -509,6 +614,9 @@ struct Pad {
     /// Set when a press was spent on the menu or the chip, so the matching
     /// release is not read as a click on empty space, which closes the pad.
     press_spent: bool,
+    /// Timestamp when the context menu last closed, guarding against a trailing
+    /// `WM_LBUTTONUP` clicking through to the app tile underneath the menu.
+    menu_closed_at: Option<Instant>,
     /// The chip that brings the hidden apps back, and how many there are.
     hidden_chip: SpriteVisual,
     hidden_count: usize,
@@ -520,6 +628,8 @@ struct Pad {
     arranging: bool,
     /// Slot index currently previewed for live dodge animation while dragging.
     dodge_slot: Option<usize>,
+    /// Pending dodge slot awaiting `DODGE_DEBOUNCE` settle time during fast moves.
+    dodge_pending: Option<(Option<usize>, Instant)>,
     /// What arrange mode says it is, at the bottom of the pad.
     hint_chip: SpriteVisual,
     /// The band the pointer is in while carrying a tile, the side it pages to
@@ -1067,6 +1177,7 @@ impl Pad {
             menu_hot: None,
             menu_box: [0.0; 4],
             press_spent: false,
+            menu_closed_at: None,
             hidden_chip,
             hidden_count: apps::hidden_apps().len(),
             hidden_box: [0.0; 4],
@@ -1074,6 +1185,7 @@ impl Pad {
             order: Vec::new(),
             arranging: false,
             dodge_slot: None,
+            dodge_pending: None,
             hint_chip,
             edge_band: None,
             edge_turned: None,
@@ -1184,8 +1296,15 @@ impl Pad {
             y + ((height - icon) / 2.0).round(),
             0.0,
         ))?;
-        self.search_text
-            .SetOffset(Vector3::new(x + self.px(46.0), y + self.px(9.0), 0.0))?;
+        let text_h = self
+            ._search_label
+            .as_ref()
+            .map_or_else(|| self.px(SEARCH_FONT + 4.0), |l| l.height);
+        self.search_text.SetOffset(Vector3::new(
+            x + self.px(46.0),
+            (y + (height - text_h) / 2.0).round(),
+            0.0,
+        ))?;
         Ok(())
     }
 
@@ -1810,14 +1929,16 @@ impl Pad {
         };
         let label = gfx.text_brush_sized(&text, self.scale, SEARCH_FONT, false, Ink::Light)?;
         let width = label.width;
+        let label_height = label.height;
         self.search_text
             .SetSize(Vector2::new(label.width, label.height))?;
         self.search_text.SetBrush(&label.brush)?;
         self._search_label = Some(label);
-        // The caret sits where typing will land: right after the text, or at
-        // the start of an empty field with the placeholder pushed along, so
-        // the two read as one line.
+        // The caret, magnifier icon, and placeholder/query text all share the
+        // exact vertical center line of the search pill.
         let (_, _, box_x, box_y) = self.search_box();
+        let field_h = self.px(SEARCH_H);
+        let caret_h = self.px(17.0);
         let line_left = box_x + self.px(46.0);
         let caret_x = if placeholder {
             line_left
@@ -1826,11 +1947,11 @@ impl Pad {
         };
         self.set_caret_at(
             caret_x.round(),
-            (box_y + self.px(SEARCH_H) - self.px(4.0)).round(),
+            (box_y + field_h - self.px(4.0)).round(),
         );
         self.caret.SetOffset(Vector3::new(
             caret_x.round(),
-            (box_y + self.px(10.0)).round(),
+            (box_y + (field_h - caret_h) / 2.0).round(),
             0.0,
         ))?;
         self.search_text.SetOffset(Vector3::new(
@@ -1839,7 +1960,7 @@ impl Pad {
             } else {
                 line_left.round()
             },
-            (box_y + self.px(9.0)).round(),
+            (box_y + (field_h - label_height) / 2.0).round(),
             0.0,
         ))?;
         self.empty.SetIsVisible(self.filtered.is_empty())?;
@@ -1851,6 +1972,7 @@ impl Pad {
 
     fn layout_grid(&mut self) -> Result<()> {
         self.dodge_slot = None;
+        self.dodge_pending = None;
         let (w, h) = self.size();
         let pitch_x = self.px(TILE_W);
         let pitch_y = self.px(TILE_H);
@@ -2084,6 +2206,7 @@ impl Pad {
     fn hide_menu(&mut self) {
         if crate::menu::is_open() {
             crate::menu::dismiss();
+            self.menu_closed_at = Some(Instant::now());
         }
         let _ = self.menu_layer.SetIsVisible(false);
         let _ = self.menu_hover.SetIsVisible(false);
@@ -3117,10 +3240,19 @@ impl Pad {
             crate::menu::MENU_CHOICE => {
                 let cmd = msg.wParam.0 as u32;
                 let item = self.menu.take();
-                // Restore keyboard focus to Launchpad if we are staying open.
+                // Guard against the mouse-up from clicking a menu row falling
+                // through onto the tile underneath Launchpad.
+                self.press_spent = true;
+                self.menu_closed_at = Some(Instant::now());
+                // Restore keyboard focus to Launchpad if we are staying open,
+                // and IMMEDIATELY restack the shell so the Dock stays above
+                // Launchpad instead of getting buried after consecutive clicks.
                 if cmd == 0 || cmd == 4 || cmd == 5 {
                     unsafe {
                         force_foreground(self.hwnd);
+                    }
+                    if std::env::var_os("WINOVA_PAD_NORESTACK").is_none() {
+                        crate::app::restack_shell();
                     }
                 }
                 match (cmd, item) {
@@ -3294,6 +3426,9 @@ impl Pad {
                     unsafe {
                         force_foreground(self.hwnd);
                     }
+                    if std::env::var_os("WINOVA_PAD_NORESTACK").is_none() {
+                        crate::app::restack_shell();
+                    }
                     self.focused = true;
                     self.caret_on = true;
                     let _ = self.caret.SetIsVisible(true);
@@ -3356,6 +3491,14 @@ impl Pad {
                     let _ = KillTimer(Some(self.hwnd), ARRANGE_TIMER);
                 }
                 if std::mem::take(&mut self.press_spent) {
+                    return Handled::Yes;
+                }
+                // Never let a stray mouse-up immediately after dismissing or
+                // clicking the right-click context menu activate a tile under it.
+                if self
+                    .menu_closed_at
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(260))
+                {
                     return Handled::Yes;
                 }
                 if let Some(hit) = self.title_press.take() {
@@ -3428,12 +3571,13 @@ impl Pad {
                         let _ = self.activate(gfx, drag.item);
                         return Handled::Yes;
                     }
+                    return Handled::Yes;
                 }
-                if let Some(item) = self.item_at(x, y) {
-                    let _ = self.activate(gfx, item);
-                } else if self.search_contains(x, y) {
-                    // The field is a field in every view; the way out of a
-                    // folder is the chip beside its name.
+                // Only close on empty-space release when there was no tile press;
+                // never activate a tile from an orphaned `WM_LBUTTONUP` whose
+                // `WM_LBUTTONDOWN` belonged to a popup menu.
+                if self.item_at(x, y).is_some() || self.search_contains(x, y) {
+                    // Ignore orphaned release over a tile or search box.
                 } else if self.open_folder.is_some() {
                     let _ = self.close_folder(gfx);
                 } else {
@@ -3463,6 +3607,13 @@ impl Pad {
                     {
                         let _ = self.enter_arrange(gfx);
                     } else if self.arranging && drag.moved {
+                        // Commit any pending debounced dodge once the cursor settles.
+                        let (px, py) = self.pointer;
+                        if drag.free {
+                            let _ = self.mark_free_drop(drag.item, px, py);
+                        } else {
+                            let _ = self.mark_drop(drag.item, px, py);
+                        }
                         // Held against an edge, the grid pages along — the
                         // only way to carry a tile past the screen's width.
                         let _ = self.edge_page();
@@ -3794,11 +3945,27 @@ impl Pad {
     }
 
     /// Smoothly slides non-dragged tiles aside via GPU-composited DComp
-    /// `Vector3KeyFrameAnimation` whenever the hovered drop slot changes.
+    /// `Vector3KeyFrameAnimation` whenever the hovered drop slot settles.
     fn preview_dodge(&mut self, dragged: GridItem, target: Option<usize>) -> Result<()> {
         if self.dodge_slot == target {
+            self.dodge_pending = None;
             return Ok(());
         }
+        // Debounce rapid sweeps across intermediate tiles so surrounding icons
+        // don't twitch back and forth when dragging quickly across the grid.
+        let now = Instant::now();
+        match self.dodge_pending {
+            Some((pending_target, since)) if pending_target == target => {
+                if now.saturating_duration_since(since) < DODGE_DEBOUNCE {
+                    return Ok(());
+                }
+            }
+            _ => {
+                self.dodge_pending = Some((target, now));
+                return Ok(());
+            }
+        }
+        self.dodge_pending = None;
         self.dodge_slot = target;
 
         let (w, _) = self.size();
@@ -4047,12 +4214,11 @@ impl Pad {
     fn edge_dir(&self) -> Option<bool> {
         let (px, _) = self.pointer;
         let (w, _) = self.size();
-        // Wide, but never wider than the space beside the grid: on a narrow
-        // screen the band has to stay clear of the first column, or a tile
-        // dragged slightly left of it would page the grid away.
-        let (x0, _, _) = self.grid_origin();
-        let margin = (x0 - self.px(TILE_W) / 2.0).max(self.px(40.0));
-        let edge = self.px(ARRANGE_EDGE).min(margin);
+        // Generous edge zone (up to 210 logical px or 16% of screen width) so
+        // dragging a tile toward the left/right side turns pages effortlessly.
+        let edge = self
+            .px(ARRANGE_EDGE)
+            .min((w * 0.16).max(self.px(140.0)));
         let reach = if self.edge_band.is_some() {
             edge + self.px(EDGE_RELEASE)
         } else {

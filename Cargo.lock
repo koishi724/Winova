@@ -2584,7 +2584,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-canvas"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "windows",
@@ -2593,7 +2593,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-config"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2602,18 +2602,18 @@ dependencies = [
 
 [[package]]
 name = "muelle-core"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "muelle-files-view"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "muelle-index"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "memchr",
  "usn-journal-rs",
@@ -2622,7 +2622,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-shell"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "policy-config",
@@ -2637,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "muelle-ui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "muelle-canvas",
@@ -3228,7 +3228,7 @@ dependencies = [
 
 [[package]]
 name = "policy-config"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "windows",
 ]
@@ -5805,7 +5805,7 @@ dependencies = [
 
 [[package]]
 name = "winova"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5833,7 +5833,7 @@ dependencies = [
 
 [[package]]
 name = "winova-ai"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5848,7 +5848,7 @@ dependencies = [
 
 [[package]]
 name = "winova-bt"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -5861,7 +5861,7 @@ dependencies = [
 
 [[package]]
 name = "winova-content"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "calamine",
@@ -5877,7 +5877,7 @@ dependencies = [
 
 [[package]]
 name = "winova-drop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "muelle-config",
@@ -5890,7 +5890,7 @@ dependencies = [
 
 [[package]]
 name = "winova-ext"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5906,7 +5906,7 @@ dependencies = [
 
 [[package]]
 name = "winova-fileman"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "muelle-canvas",
@@ -5926,7 +5926,7 @@ dependencies = [
 
 [[package]]
 name = "winova-index"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "muelle-index",
@@ -5935,7 +5935,7 @@ dependencies = [
 
 [[package]]
 name = "winova-installer"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "muelle-shell",
  "serde",
@@ -5949,7 +5949,7 @@ dependencies = [
 
 [[package]]
 name = "winova-island-ipc"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -5958,7 +5958,7 @@ dependencies = [
 
 [[package]]
 name = "winova-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "muelle-config",
@@ -5973,7 +5973,7 @@ dependencies = [
 
 [[package]]
 name = "winova-settings"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "muelle-config",
  "muelle-shell",
@@ -5989,7 +5989,7 @@ dependencies = [
 
 [[package]]
 name = "winova-shellhost"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "windows",
  "windows-core",
@@ -5997,7 +5997,7 @@ dependencies = [
 
 [[package]]
 name = "winova-sms-otp"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "winreg"

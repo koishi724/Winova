@@ -218,6 +218,11 @@ pub fn is_open() -> bool {
     LOOK.with(|cell| cell.borrow().is_some())
 }
 
+/// The path currently shown in the Quick Look panel, if open.
+pub fn current_path() -> Option<PathBuf> {
+    LOOK.with(|cell| cell.borrow().as_ref().map(|look| look.path.clone()))
+}
+
 /// Opens the panel for `path`, or points an open one at a new file.
 pub fn show(device: &Device, theme: Theme, owner: HWND, path: &Path, anchor: (i32, i32)) -> Result<()> {
     let open = LOOK.with(|cell| cell.borrow().is_some());

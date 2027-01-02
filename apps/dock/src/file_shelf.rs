@@ -19,18 +19,20 @@
 //!    pull-tab handle; clicking that handle pops the card right back out.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Arc,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, AtomicIsize, AtomicU16, Ordering},
 };
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use muelle_canvas::{Align, Canvas, Color, D2d, Device, Paint, Radius, Rect, TextStyle, Weight};
+use muelle_canvas::{Align, Canvas, Color, D2d, Device, Paint, Quality, Radius, Rect, TextStyle, Weight};
 use muelle_shell::{
+    icons::{IconImage, load_thumbnail},
     shelf_ole::{
         ShelfDropGuard, ShelfDropHandler, ShelfDropPayload, register_drop_target,
         start_drag_files, start_drag_text, start_global_drag_watch,
@@ -38,10 +40,15 @@ use muelle_shell::{
     system::primary_monitor,
 };
 use windows::{
-    UI::Composition::{ContainerVisual, Desktop::DesktopWindowTarget, SpriteVisual},
+    Foundation::TimeSpan,
+    UI::Composition::{Compositor, ContainerVisual, Desktop::DesktopWindowTarget, SpriteVisual},
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-        System::{LibraryLoader::GetModuleHandleW, WinRT::Composition::ICompositorDesktopInterop},
+        System::{
+            Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
+            LibraryLoader::GetModuleHandleW,
+            WinRT::Composition::ICompositorDesktopInterop,
+        },
         UI::{
             HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
@@ -57,7 +64,7 @@ use windows::{
     },
     core::{Interface, w},
 };
-use windows_numerics::Vector2;
+use windows_numerics::{Vector2, Vector3};
 
 use crate::{gfx::Gfx, window_frame};
 
@@ -70,15 +77,64 @@ const OUTSIDE_GRACE_MS: u128 = 380;
 const TRIGGER_W: f32 = 2.0;
 const HANDLE_W: f32 = 22.0;
 const HANDLE_H: f32 = 86.0;
-const EMPTY_CARD_W: f32 = 228.0;
-const EMPTY_CARD_H: f32 = 196.0;
-const LIST_CARD_W: f32 = 276.0;
-const ROW_H: f32 = 50.0;
+const EMPTY_CARD_W: f32 = 216.0;
+const EMPTY_CARD_H: f32 = 192.0;
+const LIST_CARD_W: f32 = 272.0;
+const ROW_H: f32 = 54.0;
 const ROW_GAP: f32 = 7.0;
 const STACK_COLLAPSE_LIMIT: usize = 3;
 const MAX_EXPANDED_VISIBLE: usize = 8;
 const MAX_ITEMS: usize = 50;
-const SHADOW_PAD: f32 = 12.0;
+const SHADOW_PAD: f32 = 14.0;
+/// 200 ms slide-out duration (in 100-ns WinRT TimeSpan ticks).
+const SLIDE_TICKS: i64 = 2_000_000;
+
+static THUMB_CACHE: OnceLock<Mutex<HashMap<PathBuf, Option<Arc<IconImage>>>>> = OnceLock::new();
+
+fn thumb_cache() -> &'static Mutex<HashMap<PathBuf, Option<Arc<IconImage>>>> {
+    THUMB_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_thumbnail(path: &Path) -> Option<Arc<IconImage>> {
+    thumb_cache()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(path).cloned().flatten())
+}
+
+/// Loads a real file/video/image/album-art thumbnail off-thread via Windows
+/// `IShellItemImageFactory` and notifies the File Dock to repaint once ready.
+fn request_thumbnail(path: PathBuf) {
+    {
+        let Ok(mut map) = thumb_cache().lock() else {
+            return;
+        };
+        if map.contains_key(&path) {
+            return;
+        }
+        // Insert sentinel so repeated calls don't spawn duplicate loaders.
+        map.insert(path.clone(), None);
+    }
+    std::thread::Builder::new()
+        .name("winova-shelf-thumb".into())
+        .spawn(move || {
+            let com_inited =
+                unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+            let loaded = load_thumbnail(&path.to_string_lossy(), 72)
+                .ok()
+                .map(Arc::new);
+            if com_inited {
+                unsafe { CoUninitialize() };
+            }
+            if let Ok(mut map) = thumb_cache().lock() {
+                map.insert(path, loaded.clone());
+            }
+            if loaded.is_some() {
+                post_sync();
+            }
+        })
+        .ok();
+}
 
 #[inline]
 const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
@@ -221,11 +277,15 @@ struct FileShelf {
     hwnd: HWND,
     drop_guard: Option<ShelfDropGuard>,
     _target: DesktopWindowTarget,
+    compositor: Compositor,
     root: ContainerVisual,
     sprite: SpriteVisual,
     canvas: Canvas,
     device: Device,
     mode: ShelfMode,
+    /// Last rendered mode so we can trigger a crisp slide-in/out DComp
+    /// animation whenever the card grows out of or tucks into the right edge.
+    last_rendered_mode: ShelfMode,
     /// True while a system-wide or local file drag is in progress.
     global_drag_active: bool,
     /// True while the pointer is hovering directly over our card with an OLE drag.
@@ -389,6 +449,9 @@ pub fn push_files(paths: Vec<PathBuf>) {
                 if !dup
                     && let Some(item) = StagedItem::from_path(p)
                 {
+                    if let StagedItem::File { ref path, .. } = item {
+                        request_thumbnail(path.clone());
+                    }
                     s.items.push(item);
                 }
             }
@@ -498,11 +561,13 @@ impl FileShelf {
             hwnd,
             drop_guard,
             _target: target,
+            compositor: c,
             root,
             sprite,
             canvas,
             device,
             mode: ShelfMode::HiddenStrip,
+            last_rendered_mode: ShelfMode::HiddenStrip,
             global_drag_active: false,
             dragging_over: false,
             expanded_all: false,
@@ -532,15 +597,18 @@ impl FileShelf {
     }
 
     fn logical_size(&self) -> (f32, f32, f32) {
+        // Right edge is ALWAYS flush with `screen.right` (0 right margin, no
+        // right shadow pad) so the card visually grows straight out of the
+        // right border of the monitor.
         match self.mode {
             ShelfMode::HiddenStrip => (TRIGGER_W, 260.0, 0.0),
             ShelfMode::TuckedHandle => (HANDLE_W + SHADOW_PAD, HANDLE_H + SHADOW_PAD * 2.0, 0.0),
             ShelfMode::Expanded => {
                 if self.items.is_empty() {
                     (
-                        EMPTY_CARD_W + SHADOW_PAD * 2.0,
+                        EMPTY_CARD_W + SHADOW_PAD,
                         EMPTY_CARD_H + SHADOW_PAD * 2.0,
-                        4.0,
+                        0.0,
                     )
                 } else {
                     let count = self.items.len();
@@ -563,13 +631,38 @@ impl FileShelf {
                     let footer_h = if has_files { 46.0 } else { 14.0 };
                     let card_h = header_h + rows_h + stack_h + footer_h + 10.0;
                     (
-                        LIST_CARD_W + SHADOW_PAD * 2.0,
+                        LIST_CARD_W + SHADOW_PAD,
                         card_h + SHADOW_PAD * 2.0,
-                        4.0,
+                        0.0,
                     )
                 }
             }
         }
+    }
+
+    fn animate_slide_from_right(&self, from_x: f32) {
+        if muelle_shell::system::reduce_motion() || from_x.abs() < 1.0 {
+            let _ = self.sprite.StopAnimation(windows::core::h!("Offset"));
+            let _ = self.sprite.SetOffset(Vector3::new(0.0, 0.0, 0.0));
+            return;
+        }
+        let Ok(anim) = self.compositor.CreateVector3KeyFrameAnimation() else {
+            let _ = self.sprite.SetOffset(Vector3::new(0.0, 0.0, 0.0));
+            return;
+        };
+        let _ = anim.SetDuration(TimeSpan {
+            Duration: SLIDE_TICKS,
+        });
+        let _ = anim.InsertKeyFrame(0.0, Vector3::new(from_x, 0.0, 0.0));
+        if let Ok(ease) = self.compositor.CreateCubicBezierEasingFunction(
+            Vector2::new(0.22, 1.0),
+            Vector2::new(0.36, 1.0),
+        ) {
+            let _ = anim.InsertKeyFrameWithEasingFunction(1.0, Vector3::new(0.0, 0.0, 0.0), &ease);
+        } else {
+            let _ = anim.InsertKeyFrame(1.0, Vector3::new(0.0, 0.0, 0.0));
+        }
+        let _ = self.sprite.StartAnimation(windows::core::h!("Offset"), &anim);
     }
 
     fn render(&mut self) -> Result<()> {
@@ -595,6 +688,10 @@ impl FileShelf {
         self.sprite.SetSize(Vector2::new(w_px as f32, h_px as f32))?;
         self.root.SetSize(Vector2::new(w_px as f32, h_px as f32))?;
 
+        let prev_mode = self.last_rendered_mode;
+        let mode = self.mode;
+        self.last_rendered_mode = mode;
+
         unsafe {
             SetWindowPos(
                 self.hwnd,
@@ -607,7 +704,6 @@ impl FileShelf {
             )?;
         }
 
-        let mode = self.mode;
         let dragging_over = self.dragging_over;
         let expanded_all = self.expanded_all;
         let items = self.items.clone();
@@ -641,6 +737,18 @@ impl FileShelf {
             }
             Ok(())
         })?;
+
+        // Smooth GPU-composited slide-out from the right screen border!
+        if prev_mode != mode {
+            match mode {
+                ShelfMode::Expanded => self.animate_slide_from_right((w_px as f32) * 0.82),
+                ShelfMode::TuckedHandle => self.animate_slide_from_right(w_px as f32),
+                ShelfMode::HiddenStrip => {
+                    let _ = self.sprite.StopAnimation(windows::core::h!("Offset"));
+                    let _ = self.sprite.SetOffset(Vector3::new(0.0, 0.0, 0.0));
+                }
+            }
+        }
 
         self.hits = hits;
         Ok(())
@@ -711,125 +819,180 @@ fn paint_tucked_handle(
     Ok(())
 }
 
-/// Clean opaque white drop-target card: centered vector file-drop icon + 「拖往此处」.
+/// Draws a crisp dashed rounded rectangle along the perimeter of `rect`
+/// (strictly monochrome; `dash` / `gap` in logical pixels).
+fn paint_dashed_rounded_rect(
+    c: &D2d,
+    rect: Rect,
+    radius: f32,
+    paint: &Paint,
+    thickness: f32,
+) -> Result<()> {
+    let r = radius.min(rect.width * 0.5).min(rect.height * 0.5);
+    let x0 = rect.x;
+    let y0 = rect.y;
+    let x1 = rect.x + rect.width;
+    let y1 = rect.y + rect.height;
+    let dash = 6.0f32;
+    let gap = 4.5f32;
+    let step = dash + gap;
+
+    // Straight top & bottom edges
+    let mut t = x0 + r;
+    while t < x1 - r {
+        let end = (t + dash).min(x1 - r);
+        c.line_round((t, y0), (end, y0), paint, thickness)?;
+        c.line_round((t, y1), (end, y1), paint, thickness)?;
+        t += step;
+    }
+    // Straight left & right edges
+    let mut v = y0 + r;
+    while v < y1 - r {
+        let end = (v + dash).min(y1 - r);
+        c.line_round((x0, v), (x0, end), paint, thickness)?;
+        c.line_round((x1, v), (x1, end), paint, thickness)?;
+        v += step;
+    }
+    // Corner arcs as clean short dashed chords
+    let corners = [
+        (x0 + r, y0 + r, std::f32::consts::PI, 1.5 * std::f32::consts::PI),
+        (x1 - r, y0 + r, 1.5 * std::f32::consts::PI, std::f32::consts::TAU),
+        (x1 - r, y1 - r, 0.0, std::f32::consts::FRAC_PI_2),
+        (x0 + r, y1 - r, std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+    ];
+    for (cx, cy, a0, a1) in corners {
+        let mid_a = (a0 + a1) * 0.5;
+        let seg_a = (a1 - a0) * 0.34;
+        let p0 = (cx + r * (mid_a - seg_a).cos(), cy + r * (mid_a - seg_a).sin());
+        let p1 = (cx + r * mid_a.cos(), cy + r * mid_a.sin());
+        let p2 = (cx + r * (mid_a + seg_a).cos(), cy + r * (mid_a + seg_a).sin());
+        c.line_round(p0, p1, paint, thickness)?;
+        c.line_round(p1, p2, paint, thickness)?;
+    }
+    Ok(())
+}
+
+/// Clean opaque white drop-target card growing seamlessly out of the right
+/// screen edge, with a dashed inner drop well, strictly monochrome palette,
+/// and centered vector file-drop icon + 「拖往此处」.
 fn paint_empty_card(c: &D2d, w: f32, h: f32, active: bool) -> Result<()> {
     let x = SHADOW_PAD;
     let y = SHADOW_PAD;
-    let cw = w - SHADOW_PAD * 2.0;
+    let cw = w - SHADOW_PAD;
     let ch = h - SHADOW_PAD * 2.0;
+    // Extend past the right window border so the right corners disappear
+    // seamlessly off-screen, making the card look grown out of the screen edge.
+    let bleed = 24.0;
 
-    // Soft elevated card shadow
+    // Soft elevated card shadow extending to the left/bottom
     c.fill_rounded(
-        Rect::new(x, y + 4.0, cw, ch),
+        Rect::new(x - 3.0, y + 4.0, cw + bleed, ch),
         rad(20.0),
         &Paint::solid(rgba(15, 23, 42, 22)),
     )?;
     c.fill_rounded(
-        Rect::new(x, y + 1.5, cw, ch),
+        Rect::new(x - 1.0, y + 1.5, cw + bleed, ch),
         rad(20.0),
         &Paint::solid(rgba(15, 23, 42, 16)),
     )?;
-    // Pure opaque white card
+    // Pure opaque white card bleeding into the right screen border
     c.fill_rounded(
-        Rect::new(x, y, cw, ch),
+        Rect::new(x, y, cw + bleed, ch),
         rad(20.0),
         &Paint::solid(rgba(255, 255, 255, 255)),
     )?;
     c.stroke_rounded(
-        Rect::new(x + 0.5, y + 0.5, cw - 1.0, ch - 1.0),
+        Rect::new(x + 0.5, y + 0.5, cw + bleed, ch - 1.0),
         rad(20.0),
         &Paint::solid(if active {
-            rgba(37, 99, 235, 190)
+            rgba(17, 24, 39, 175)
         } else {
-            rgba(15, 23, 42, 28)
+            rgba(15, 23, 42, 30)
         }),
-        if active { 1.6 } else { 1.0 },
+        if active { 1.5 } else { 1.0 },
     )?;
 
-    // Inner soft drop well
-    let pad = 14.0;
-    let well = Rect::new(x + pad, y + pad, cw - pad * 2.0, ch - pad * 2.0);
+    // Inner monochrome drop well with crisp dashed border
+    let pad = 13.0;
+    let well = Rect::new(x + pad, y + pad, cw - pad - 12.0, ch - pad * 2.0);
     c.fill_rounded(
         well,
         rad(14.0),
         &Paint::solid(if active {
-            rgba(239, 246, 255, 255)
+            rgba(243, 244, 246, 255)
         } else {
-            rgba(248, 249, 251, 255)
+            rgba(249, 250, 251, 255)
         }),
     )?;
-    c.stroke_rounded(
-        Rect::new(well.x + 0.5, well.y + 0.5, well.width - 1.0, well.height - 1.0),
-        rad(14.0),
+    paint_dashed_rounded_rect(
+        c,
+        Rect::new(well.x + 1.0, well.y + 1.0, well.width - 2.0, well.height - 2.0),
+        13.0,
         &Paint::solid(if active {
-            rgba(59, 130, 246, 150)
+            rgba(17, 24, 39, 210)
         } else {
-            rgba(148, 163, 184, 95)
+            rgba(156, 163, 175, 195)
         }),
-        1.1,
+        if active { 1.5 } else { 1.25 },
     )?;
 
-    // Centered crisp vector drop-tray icon
-    let cx = x + cw / 2.0;
-    let iy = y + 60.0;
+    // Centered crisp vector drop-tray icon (strictly monochrome charcoal/black)
+    let cx = well.x + well.width / 2.0;
+    let iy = y + 56.0;
     let icon_color = if active {
-        rgba(37, 99, 235, 255)
+        rgba(17, 24, 39, 255)
     } else {
-        rgba(51, 65, 85, 235)
+        rgba(55, 65, 81, 240)
     };
     let icon_paint = Paint::solid(icon_color);
 
-    // Soft circular medallion behind the icon
     c.fill_ellipse(
-        Rect::new(cx - 28.0, iy - 12.0, 56.0, 56.0),
+        Rect::new(cx - 26.0, iy - 11.0, 52.0, 52.0),
         &Paint::solid(if active {
-            rgba(219, 234, 254, 255)
+            rgba(229, 231, 235, 255)
         } else {
             rgba(255, 255, 255, 255)
         }),
     )?;
     c.stroke_rounded(
-        Rect::new(cx - 28.0, iy - 12.0, 56.0, 56.0),
-        rad(28.0),
+        Rect::new(cx - 26.0, iy - 11.0, 52.0, 52.0),
+        rad(26.0),
         &Paint::solid(if active {
-            rgba(147, 197, 253, 210)
+            rgba(17, 24, 39, 75)
         } else {
-            rgba(15, 23, 42, 22)
+            rgba(15, 23, 42, 24)
         }),
         1.0,
     )?;
 
     // Downward arrow shaft + arrowhead
-    c.line_round((cx, iy + 3.0), (cx, iy + 22.0), &icon_paint, 2.2)?;
-    c.line_round((cx - 7.0, iy + 15.5), (cx, iy + 22.5), &icon_paint, 2.2)?;
-    c.line_round((cx + 7.0, iy + 15.5), (cx, iy + 22.5), &icon_paint, 2.2)?;
+    c.line_round((cx, iy + 3.0), (cx, iy + 21.0), &icon_paint, 2.1)?;
+    c.line_round((cx - 6.5, iy + 15.0), (cx, iy + 21.5), &icon_paint, 2.1)?;
+    c.line_round((cx + 6.5, iy + 15.0), (cx, iy + 21.5), &icon_paint, 2.1)?;
     // Tray U-cup underneath
-    c.line_round((cx - 13.0, iy + 21.0), (cx - 13.0, iy + 29.0), &icon_paint, 2.1)?;
-    c.line_round((cx - 13.0, iy + 29.0), (cx + 13.0, iy + 29.0), &icon_paint, 2.1)?;
-    c.line_round((cx + 13.0, iy + 29.0), (cx + 13.0, iy + 21.0), &icon_paint, 2.1)?;
+    c.line_round((cx - 12.0, iy + 20.0), (cx - 12.0, iy + 27.5), &icon_paint, 2.0)?;
+    c.line_round((cx - 12.0, iy + 27.5), (cx + 12.0, iy + 27.5), &icon_paint, 2.0)?;
+    c.line_round((cx + 12.0, iy + 27.5), (cx + 12.0, iy + 20.0), &icon_paint, 2.0)?;
 
     // Primary label: 「拖往此处」
     let label = if active { "松手放入文件坞" } else { "拖往此处" };
     c.text(
         label,
-        Rect::new(x + 16.0, iy + 58.0, cw - 32.0, 24.0),
-        &style(15.0, Weight::Semibold).align(Align::Center),
-        &Paint::solid(if active {
-            rgba(29, 78, 216, 255)
-        } else {
-            rgba(17, 24, 39, 255)
-        }),
+        Rect::new(well.x + 8.0, iy + 54.0, well.width - 16.0, 24.0),
+        &style(14.5, Weight::Semibold).align(Align::Center),
+        &Paint::solid(rgba(17, 24, 39, 255)),
     )?;
     c.text(
         "文件 · 图片 · 文本",
-        Rect::new(x + 16.0, iy + 82.0, cw - 32.0, 18.0),
-        &style(11.5, Weight::Regular).align(Align::Center),
-        &Paint::solid(rgba(107, 114, 128, 220)),
+        Rect::new(well.x + 8.0, iy + 78.0, well.width - 16.0, 18.0),
+        &style(11.0, Weight::Regular).align(Align::Center),
+        &Paint::solid(rgba(107, 114, 128, 225)),
     )?;
     Ok(())
 }
 
-/// Pure opaque white file list card with >3 stacked card folding.
+/// Pure opaque white monochrome file list card growing out of the right edge,
+/// showing real file/image/video/audio thumbnails and >3 stacked card folding.
 #[expect(clippy::too_many_arguments)]
 fn paint_list_card(
     c: &D2d,
@@ -843,8 +1006,9 @@ fn paint_list_card(
 ) -> Result<()> {
     let x = SHADOW_PAD;
     let y = SHADOW_PAD;
-    let cw = w - SHADOW_PAD * 2.0;
+    let cw = w - SHADOW_PAD;
     let ch = h - SHADOW_PAD * 2.0;
+    let bleed = 24.0;
 
     let count = items.len();
     let stacked = count > STACK_COLLAPSE_LIMIT && !expanded_all;
@@ -854,32 +1018,32 @@ fn paint_list_card(
         count.min(MAX_EXPANDED_VISIBLE)
     };
 
-    // Soft elevated card shadow
+    // Soft elevated card shadow extending to the left/bottom
     c.fill_rounded(
-        Rect::new(x, y + 4.0, cw, ch),
-        rad(18.0),
+        Rect::new(x - 3.0, y + 4.0, cw + bleed, ch),
+        rad(20.0),
         &Paint::solid(rgba(15, 23, 42, 24)),
     )?;
     c.fill_rounded(
-        Rect::new(x, y + 1.5, cw, ch),
-        rad(18.0),
+        Rect::new(x - 1.0, y + 1.5, cw + bleed, ch),
+        rad(20.0),
         &Paint::solid(rgba(15, 23, 42, 16)),
     )?;
-    // Pure opaque white card surface
+    // Pure opaque white card bleeding into the right screen edge
     c.fill_rounded(
-        Rect::new(x, y, cw, ch),
-        rad(18.0),
+        Rect::new(x, y, cw + bleed, ch),
+        rad(20.0),
         &Paint::solid(rgba(255, 255, 255, 255)),
     )?;
     c.stroke_rounded(
-        Rect::new(x + 0.5, y + 0.5, cw - 1.0, ch - 1.0),
-        rad(18.0),
+        Rect::new(x + 0.5, y + 0.5, cw + bleed, ch - 1.0),
+        rad(20.0),
         &Paint::solid(if dragging_over {
-            rgba(37, 99, 235, 195)
+            rgba(17, 24, 39, 190)
         } else {
-            rgba(15, 23, 42, 28)
+            rgba(15, 23, 42, 30)
         }),
-        if dragging_over { 1.6 } else { 1.0 },
+        if dragging_over { 1.5 } else { 1.0 },
     )?;
 
     let pad = 14.0;
@@ -890,19 +1054,19 @@ fn paint_list_card(
         &style(14.0, Weight::Semibold),
         &Paint::solid(rgba(17, 24, 39, 255)),
     )?;
-    // Count pill
+    // Count pill (monochrome neutral)
     let cnt_str = count.to_string();
     let pill_w = if count >= 10 { 26.0 } else { 20.0 };
     c.fill_rounded(
         Rect::new(x + pad + 48.0, y + 15.0, pill_w, 19.0),
         rad(9.5),
-        &Paint::solid(rgba(241, 245, 249, 255)),
+        &Paint::solid(rgba(243, 244, 246, 255)),
     )?;
     c.text(
         &cnt_str,
         Rect::new(x + pad + 48.0, y + 17.5, pill_w, 16.0),
         &style(11.0, Weight::Semibold).align(Align::Center),
-        &Paint::solid(rgba(71, 85, 105, 255)),
+        &Paint::solid(rgba(55, 65, 81, 255)),
     )?;
 
     // Clear button
@@ -938,26 +1102,44 @@ fn paint_list_card(
         c.stroke_rounded(
             Rect::new(x + pad + 0.5, cur_y + 0.5, row_w - 1.0, ROW_H - 1.0),
             rad(12.0),
-            &Paint::solid(rgba(15, 23, 42, 14)),
+            &Paint::solid(rgba(15, 23, 42, 16)),
             1.0,
         )?;
 
-        // White icon tile on the left
-        let tile = 32.0;
+        // Real thumbnail / preview box on the left (36x36 rounded)
+        let tile = 36.0;
         let tx = x + pad + 9.0;
         let ty = cur_y + (ROW_H - tile) / 2.0;
+        let thumb_rect = Rect::new(tx, ty, tile, tile);
         c.fill_rounded(
-            Rect::new(tx, ty, tile, tile),
+            thumb_rect,
             rad(8.0),
             &Paint::solid(rgba(255, 255, 255, 255)),
         )?;
+        let drew_thumb = if let StagedItem::File { path, .. } = item {
+            if let Some(img) = cached_thumbnail(path) {
+                let mut mask_path = c.path()?;
+                mask_path.rounded_rect(thumb_rect, 8.0);
+                let mask = mask_path.build()?;
+                c.push_mask(&mask, thumb_rect, 1.0)?;
+                c.image(&img.bgra, img.width, img.height, thumb_rect, Quality::Cubic)?;
+                c.pop_mask();
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if !drew_thumb {
+            paint_item_glyph(c, tx, ty, tile, item)?;
+        }
         c.stroke_rounded(
             Rect::new(tx + 0.5, ty + 0.5, tile - 1.0, tile - 1.0),
             rad(8.0),
-            &Paint::solid(rgba(15, 23, 42, 18)),
+            &Paint::solid(rgba(15, 23, 42, 22)),
             1.0,
         )?;
-        paint_item_glyph(c, tx, ty, tile, item)?;
 
         // Text
         let text_x = tx + tile + 10.0;
@@ -968,13 +1150,13 @@ fn paint_list_card(
 
         c.text(
             item.label(),
-            Rect::new(text_x, cur_y + 8.0, text_w, 18.0),
+            Rect::new(text_x, cur_y + 10.0, text_w, 18.0),
             &style(12.5, Weight::Medium),
             &Paint::solid(rgba(17, 24, 39, 255)),
         )?;
         c.text(
             &item.subtitle(),
-            Rect::new(text_x, cur_y + 27.0, text_w, 15.0),
+            Rect::new(text_x, cur_y + 29.0, text_w, 15.0),
             &style(11.0, Weight::Regular),
             &Paint::solid(rgba(107, 114, 128, 255)),
         )?;
@@ -1100,31 +1282,31 @@ fn paint_list_card(
 fn paint_item_glyph(c: &D2d, x: f32, y: f32, s: f32, item: &StagedItem) -> Result<()> {
     match item {
         StagedItem::File { is_dir: true, .. } => {
-            // Crisp blue folder silhouette
+            // Strictly monochrome folder silhouette
             c.fill_rounded(
-                Rect::new(x + 7.0, y + 9.0, 8.0, 5.0),
+                Rect::new(x + 8.0, y + 10.0, 9.0, 5.0),
                 rad(2.0),
-                &Paint::solid(rgba(59, 130, 246, 255)),
+                &Paint::solid(rgba(75, 85, 99, 255)),
             )?;
             c.fill_rounded(
-                Rect::new(x + 7.0, y + 11.5, s - 14.0, 12.0),
+                Rect::new(x + 8.0, y + 12.5, s - 16.0, 13.0),
                 rad(3.0),
-                &Paint::solid(rgba(96, 165, 250, 255)),
+                &Paint::solid(rgba(107, 114, 128, 255)),
             )?;
         }
         StagedItem::File { is_dir: false, .. } => {
-            // Clean document sheet with text lines
-            let p = Paint::solid(rgba(71, 85, 105, 240));
-            c.stroke_rounded(Rect::new(x + 9.0, y + 7.0, 14.0, 18.0), rad(2.5), &p, 1.4)?;
-            c.line_round((x + 12.0, y + 12.5), (x + 20.0, y + 12.5), &p, 1.3)?;
-            c.line_round((x + 12.0, y + 16.5), (x + 20.0, y + 16.5), &p, 1.3)?;
-            c.line_round((x + 12.0, y + 20.5), (x + 17.5, y + 20.5), &p, 1.3)?;
+            // Clean monochrome document sheet with text lines
+            let p = Paint::solid(rgba(55, 65, 81, 240));
+            c.stroke_rounded(Rect::new(x + 11.0, y + 8.5, 14.0, 19.0), rad(2.5), &p, 1.4)?;
+            c.line_round((x + 14.0, y + 14.0), (x + 22.0, y + 14.0), &p, 1.3)?;
+            c.line_round((x + 14.0, y + 18.0), (x + 22.0, y + 18.0), &p, 1.3)?;
+            c.line_round((x + 14.0, y + 22.0), (x + 19.5, y + 22.0), &p, 1.3)?;
         }
         StagedItem::Text { .. } => {
-            let p = Paint::solid(rgba(16, 185, 129, 245));
-            c.line_round((x + 9.0, y + 11.0), (x + 23.0, y + 11.0), &p, 1.6)?;
-            c.line_round((x + 9.0, y + 16.0), (x + 21.0, y + 16.0), &p, 1.6)?;
-            c.line_round((x + 9.0, y + 21.0), (x + 17.0, y + 21.0), &p, 1.6)?;
+            let p = Paint::solid(rgba(31, 41, 55, 245));
+            c.line_round((x + 10.0, y + 12.5), (x + 26.0, y + 12.5), &p, 1.6)?;
+            c.line_round((x + 10.0, y + 18.0), (x + 24.0, y + 18.0), &p, 1.6)?;
+            c.line_round((x + 10.0, y + 23.5), (x + 20.0, y + 23.5), &p, 1.6)?;
         }
     }
     Ok(())

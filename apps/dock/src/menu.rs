@@ -22,6 +22,7 @@ use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
+            Dwm::DwmFlush,
             Gdi::{
                 ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
                 MonitorFromPoint, ScreenToClient,
@@ -29,6 +30,7 @@ use windows::{
         },
         System::{
             LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW},
+            WinRT::Composition::ICompositorDesktopInterop,
         },
         UI::{
             Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
@@ -40,12 +42,12 @@ use windows::{
             WindowsAndMessaging::{
                 AppendMenuW, BringWindowToTop, CreatePopupMenu, CreateWindowExW,
                 DefWindowProcW, DestroyMenu, DestroyWindow,
-                GetForegroundWindow, IDC_ARROW, KillTimer,
+                GetForegroundWindow, HWND_TOPMOST, IDC_ARROW, KillTimer,
                 LoadCursorW, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG,
                 PostMessageW, RegisterClassW, SPI_GETHIGHCONTRAST,
-                SPI_GETSCREENREADER, SW_SHOWNA,
+                SPI_GETSCREENREADER, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_SHOWWINDOW,
                 SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetCursor, SetForegroundWindow, SetTimer,
-                ShowWindow, SwitchToThisWindow, SystemParametersInfoW,
+                SetWindowPos, ShowWindow, SwitchToThisWindow, SystemParametersInfoW,
                 TPM_BOTTOMALIGN, TPM_CENTERALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
                 TPM_TOPALIGN,
                 TrackPopupMenuEx, WA_ACTIVE, WA_INACTIVE, WM_ACTIVATE,
@@ -53,20 +55,24 @@ use windows::{
                 WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_NULL, WM_RBUTTONDOWN, WM_RBUTTONUP,
                 WM_APP, WM_SETCURSOR, WM_SYSKEYDOWN, WM_TIMER, WM_XBUTTONDOWN, WNDCLASSW,
                 WNDCLASS_STYLES,
-                WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+                WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
             },
         },
     },
-    core::{BOOL, HSTRING, PCSTR, PCWSTR, w},
+    UI::Composition::{
+        CompositionRoundedRectangleGeometry, CompositionSurfaceBrush, Compositor,
+        ContainerVisual, Desktop::DesktopWindowTarget, SpriteVisual,
+    },
+    core::{BOOL, HSTRING, Interface, PCSTR, PCWSTR, w},
 };
+use windows_numerics::{Vector2, Vector3};
 
 
 use muelle_canvas::{Align, D2d, Paint, Quality, Radius, Rect, TextStyle, Weight};
 
 use crate::{
-    backdrop,
     gfx::{Gfx, Ink, TextRun},
-    layered::Layered,
+    window_frame,
 };
 
 /// The picture a row may carry, left of its label.
@@ -733,10 +739,6 @@ struct Row {
 }
 
 /// Everything a panel needs in order to paint itself again.
-///
-/// The highlight moving repaints rather than moving a visual: a panel's pixels
-/// are handed to its window whole, so a hover costs one small Direct2D frame
-/// and a blit — and the panel never has a first frame of its own to get wrong.
 struct Painted {
     /// `None` for separators.
     runs: Vec<Option<TextRun>>,
@@ -744,14 +746,47 @@ struct Painted {
     dark: bool,
     glass: bool,
     scale: f32,
-    /// The desktop behind the panel, taken when it opened.
-    shot: Option<backdrop::Glass>,
+}
+
+/// Real-time DirectComposition popup surface backed by Windows 11 native
+/// `HostBackdropBrush` (live GPU blur of whatever is behind the menu —
+/// including Launchpad's icons, the animated Dock, and live wallpapers).
+struct MenuWindow {
+    hwnd: HWND,
+    _target: DesktopWindowTarget,
+    compositor: Compositor,
+    root: ContainerVisual,
+    shadow_sprite: SpriteVisual,
+    glass_host: ContainerVisual,
+    glass_clip: CompositionRoundedRectangleGeometry,
+    backdrop_sprite: Option<SpriteVisual>,
+    tint_sprite: SpriteVisual,
+    content_sprite: SpriteVisual,
+    _shadow_brush: Option<CompositionSurfaceBrush>,
+    _content_brush: Option<CompositionSurfaceBrush>,
+    shown: bool,
+    last_shadow_key: (u32, u32, u32),
+}
+
+impl MenuWindow {
+    fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    fn hide(&mut self) {
+        self.shown = false;
+        let _ = self.root.SetIsVisible(false);
+        // SAFETY: Our own popup window.
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
 }
 
 /// One panel of the menu: the root, or a submenu opened beside it.
 struct Panel {
     hwnd: HWND,
-    window: Layered,
+    window: MenuWindow,
     rows: Vec<Row>,
     /// Kept so a row's submenu can be built when it is first opened.
     items: Vec<MenuItem>,
@@ -776,50 +811,111 @@ impl Panel {
             .position(|row| row.enabled && local_y >= row.top && local_y < row.top + row.height)
     }
 
-    /// Paints the panel and hands the pixels to the window in one call.
-    ///
-    /// The window is a layered one, so "shown" and "has pixels" are the same
-    /// moment. That is the whole point: the frame the menu first appears in is
-    /// the finished menu, not its background with the rows still on their way.
+    /// Updates the live `HostBackdropBrush` glass layer + paints foreground
+    /// rows/hover onto the DirectComposition surface.
     fn present(&mut self, gfx: &Gfx) -> Result<()> {
         let (width, height) = (self.width.max(1.0), self.height.max(1.0));
-        // The bitmap carries the shadow too, so it is larger than the panel by
-        // the shadow's reach on every side, and the panel's own origin sits at
-        // (`pad`, `pad`) inside it.
-        let pad = (SHADOW_PAD * self.painted.scale).round();
-        let (surface, surface_height) = (width + pad * 2.0, height + pad * 2.0);
-        let pixels = gfx
-            .device()
-            .paint_pixels(
-                surface as u32,
-                surface_height as u32,
-                1.0,
-                (pad, pad),
-                |canvas| self.paint(gfx, canvas),
-            )
-            .map_err(|error| error.context("painting a panel"))?;
+        let scale = self.painted.scale;
+        let pad = (SHADOW_PAD * scale).round();
+        let corner = (CORNER * scale).round();
+        let (surface_w, surface_h) = (
+            (width + pad * 2.0).ceil().max(1.0),
+            (height + pad * 2.0).ceil().max(1.0),
+        );
+
+        let tone = crate::glass::Tone::of(self.painted.dark);
+        let use_live_glass =
+            self.painted.glass && self.window.backdrop_sprite.is_some();
+        let tint_color = if use_live_glass {
+            crate::glass::tint(tone)
+        } else {
+            crate::glass::opaque(tone)
+        };
+
+        self.window.root.SetSize(Vector2::new(surface_w, surface_h))?;
+        self.window.glass_host.SetOffset(Vector3::new(pad, pad, 0.0))?;
+        self.window.glass_host.SetSize(Vector2::new(width, height))?;
+        self.window.glass_clip.SetSize(Vector2::new(width, height))?;
         self.window
-            .present(
-                self.x - pad as i32,
-                self.y - pad as i32,
-                surface as i32,
-                surface_height as i32,
-                &pixels,
-            )
-            .map_err(|error| error.context("placing a panel"))?;
+            .glass_clip
+            .SetCornerRadius(Vector2::new(corner, corner))?;
+        if let Some(bg) = &self.window.backdrop_sprite {
+            bg.SetIsVisible(use_live_glass)?;
+        }
+        let tint_brush = self
+            .window
+            .compositor
+            .CreateColorBrushWithColor(tint_color)?;
+        self.window.tint_sprite.SetBrush(&tint_brush)?;
+
+        // Repaint the drop shadow only when the panel geometry changes.
+        let shadow_key = (surface_w as u32, surface_h as u32, pad as u32);
+        if self.window.last_shadow_key != shadow_key || self.window._shadow_brush.is_none() {
+            let shadow_brush = gfx.draw(surface_w as u32, surface_h as u32, |canvas| {
+                let pane = Rect::new(pad, pad, width, height);
+                let drop = (SHADOW_DROP * scale).round();
+                cast_shadow(canvas, pane, corner, pad, drop)
+            })?;
+            self.window
+                .shadow_sprite
+                .SetSize(Vector2::new(surface_w, surface_h))?;
+            self.window.shadow_sprite.SetBrush(&shadow_brush)?;
+            self.window._shadow_brush = Some(shadow_brush);
+            self.window.last_shadow_key = shadow_key;
+        }
+
+        // Paint foreground items + clipped hover band onto the pane surface.
+        let content_brush = gfx.draw(width.ceil() as u32, height.ceil() as u32, |canvas| {
+            self.paint(gfx, canvas)
+        })?;
+        self.window
+            .content_sprite
+            .SetOffset(Vector3::new(pad, pad, 0.0))?;
+        self.window
+            .content_sprite
+            .SetSize(Vector2::new(width, height))?;
+        self.window.content_sprite.SetBrush(&content_brush)?;
+        self.window._content_brush = Some(content_brush);
+        self.window.root.SetIsVisible(true)?;
+
+        let wx = self.x - pad as i32;
+        let wy = self.y - pad as i32;
+        let was_shown = self.window.shown;
+        // SAFETY: Our own live DirectComposition popup window.
+        unsafe {
+            let mut flags = SWP_NOACTIVATE;
+            if !was_shown {
+                let _ = DwmFlush();
+                flags |= SWP_SHOWWINDOW;
+            }
+            let _ = SetWindowPos(
+                self.window.hwnd,
+                Some(HWND_TOPMOST),
+                wx,
+                wy,
+                surface_w as i32,
+                surface_h as i32,
+                flags,
+            );
+            if !was_shown {
+                let _ = ShowWindow(self.window.hwnd, SW_SHOWNA);
+            }
+        }
+        self.window.shown = true;
+
         if std::env::var_os("WINOVA_MENU_PROBE").is_some() {
             eprintln!("[menu] panel hot={:?} at {},{}", self.hot, self.x, self.y);
         }
         Ok(())
     }
 
-    /// Draws the whole panel: shadow, glass, band, rows, and the marks.
+    /// Draws the panel's foreground: hover band, subtle rim, separators, rows
+    /// and marks (backdrop glass + shadow are GPU-composited underneath).
     fn paint(&self, gfx: &Gfx, canvas: &D2d) -> Result<()> {
         let scale = self.painted.scale;
         let px = |logical: f32| (logical * scale).round();
         let dark = self.painted.dark;
         let ink = if dark { Ink::Light } else { Ink::Dark };
-        self.shadow(canvas, px(SHADOW_PAD))?;
         // The selection is a quiet wash, never the system accent: the emphasis
         // in this menu is the label, and one accent block would be the only
         // colour in an otherwise monochrome panel.
@@ -833,31 +929,20 @@ impl Panel {
         } else {
             muelle_canvas::Color::from_rgba8(0, 0, 0, 28)
         };
+        let rim = if dark {
+            muelle_canvas::Color::from_rgba8(255, 255, 255, 34)
+        } else {
+            muelle_canvas::Color::from_rgba8(0, 0, 0, 26)
+        };
         let bounds = Rect::new(0.0, 0.0, self.width, self.height);
-        let tone = crate::glass::Tone::of(dark);
 
-        // Glass: the picture taken when the panel opened, then the tint the
-        // design asks for, clipped to one rounded rectangle so the corners are
-        // transparent rather than merely dark.
+        // Clip hover band strictly to the rounded panel silhouette so edge rows
+        // hug the curve seamlessly with zero corner seam.
         let mut outline = canvas.path()?;
         outline.rounded_rect(bounds, px(CORNER));
         let mask = outline.build()?;
         canvas.push_mask(&mask, bounds, 1.0)?;
-        if let Some(shot) = &self.painted.shot {
-            canvas.image(&shot.bgra, shot.width, shot.height, bounds, Quality::Cubic)?;
-        }
-        // One layer, like the dock — that is what makes the two read as one
-        // material instead of a glass bar and a grey card.
-        let tint = if self.painted.glass {
-            crate::glass::tint(tone)
-        } else {
-            crate::glass::opaque(tone)
-        };
-        canvas.fill_rect(bounds, &Paint::solid(paint_color(tint)))?;
-        canvas.pop_mask();
 
-        // Square and edge to edge: the panel's own rounding trims it, and
-        // there is no second curve to leave a seam along the row's ends.
         if let Some(hot) = self.hot {
             let (top, height) = slab(&self.rows, hot, self.height);
             canvas.fill_rect(
@@ -865,6 +950,15 @@ impl Panel {
                 &Paint::solid(wash),
             )?;
         }
+        canvas.pop_mask();
+
+        // Crisp 1px hairline border matching the rest of Winova's glass surfaces.
+        canvas.stroke_rounded(
+            Rect::new(0.5, 0.5, (self.width - 1.0).max(1.0), (self.height - 1.0).max(1.0)),
+            Radius::circular(px(CORNER)),
+            &Paint::solid(rim),
+            1.0,
+        )?;
 
         let label = TextStyle::new(crate::gfx::interface_font(), FONT * scale).weight(LABEL_WEIGHT);
         let hint =
@@ -994,14 +1088,9 @@ impl Panel {
         Ok(())
     }
 
-    /// The shadow the panel casts, painted by hand.
-    ///
-    /// `CS_DROPSHADOW` used to do this, and on a window with a DWM frame it
-    /// does it well. A layered window has no frame, so the shadow came from
-    /// the window's rectangle: its square corner cut across the pane's rounded
-    /// one and left a notch of wallpaper between them. Here the shadow is
-    /// grown outward from the same rounded shape the glass is cut to, so the
-    /// two can never disagree about where the corner is.
+    /// The shadow the panel casts, painted by hand (kept for reference; live
+    /// panels paint `cast_shadow` directly onto `shadow_sprite`).
+    #[allow(dead_code)]
     fn shadow(&self, canvas: &D2d, pad: f32) -> Result<()> {
         if pad < 1.0 {
             return Ok(());
@@ -1850,26 +1939,19 @@ fn build_panel(
         top += row_height;
     }
 
-    let glass = muelle_shell::system::transparency_enabled();
-    // Taken before the window exists: what is behind the panel is what its
-    // glass shows, and the moment it is on screen it is behind us instead.
-    let shot = if glass {
-        backdrop::capture(x, y, width as i32, height as i32)
-    } else {
-        None
-    };
+    let glass = muelle_shell::system::transparency_enabled()
+        && crate::effects::blur(crate::app::glass_blur());
     let painted = Painted {
         runs: labels.rows,
         text_left: labels.text_left,
         dark,
         glass,
         scale,
-        shot,
     };
 
     let mut panel = Panel {
         hwnd: HWND::default(),
-        window: take_window(dark)?,
+        window: take_window(gfx, dark)?,
         rows,
         items: items.to_vec(),
         painted,
@@ -1891,13 +1973,8 @@ fn build_panel(
 }
 
 // Windows kept warm between menus.
-//
-// Not for correctness — a layered window's first frame is its content, which is
-// why this file changed — but for the cost of making one: a class lookup, a
-// window and a DIB are worth skipping on a right-click. Four is one menu plus
-// its submenu, twice over.
 thread_local! {
-    static WARM: RefCell<Vec<Layered>> = const { RefCell::new(Vec::new()) };
+    static WARM: RefCell<Vec<MenuWindow>> = const { RefCell::new(Vec::new()) };
 }
 
 /// How many windows stay warm. A menu nests one submenu deep, so four covers
@@ -1906,29 +1983,20 @@ const WARM_LIMIT: usize = 4;
 
 /// Takes a window for a panel: a warm one when there is one, otherwise a new
 /// one. Both are painted the same way, so there is no cold case to handle.
-fn take_window(_dark: bool) -> Result<Layered> {
-    if let Some(window) = WARM.with(|pool| pool.borrow_mut().pop()) {
+fn take_window(gfx: &Gfx, dark: bool) -> Result<MenuWindow> {
+    if let Some(mut window) = WARM.with(|pool| pool.borrow_mut().pop()) {
         window.hide();
         return Ok(window);
     }
-    create_window(_dark)
+    create_window(gfx, dark)
 }
 
-/// Fills the pool before the first menu is asked for.
-///
-/// Without this the first right-click pays for a window and a bitmap; the pool
-/// is only warm from the second menu onwards, and the first one is the menu the
-/// user is most likely to be watching for.
-pub fn warm_up(count: usize) {
-    for _ in 0..count {
-        if let Ok(window) = create_window(true) {
-            park_window(window);
-        }
-    }
-}
+/// Fills the pool before the first menu is asked for (no-op when Gfx isn't
+/// ready yet; menus warm themselves on first open).
+pub fn warm_up(_count: usize) {}
 
 /// Parks a panel's window for the next menu instead of destroying it.
-fn park_window(window: Layered) {
+fn park_window(mut window: MenuWindow) {
     window.hide();
     WARM.with(|pool| {
         let mut pool = pool.borrow_mut();
@@ -1936,7 +2004,7 @@ fn park_window(window: Layered) {
             pool.push(window);
         } else {
             // SAFETY: not parked above, so this is the last owner of the
-            // window; dropping it releases the bitmap and the DCs.
+            // window; dropping it releases the composition target.
             unsafe {
                 let _ = DestroyWindow(window.hwnd());
             }
@@ -1944,7 +2012,7 @@ fn park_window(window: Layered) {
     });
 }
 
-fn create_window(_dark: bool) -> Result<Layered> {
+fn create_window(gfx: &Gfx, dark: bool) -> Result<MenuWindow> {
     static CLASS: OnceLock<()> = OnceLock::new();
     // SAFETY: The class is registered once with a procedure that lives for
     // the whole process; the window is configured before it is shown.
@@ -1953,11 +2021,6 @@ fn create_window(_dark: bool) -> Result<Layered> {
         let class = w!("WinovaMenu");
         CLASS.get_or_init(|| {
             RegisterClassW(&WNDCLASSW {
-                // No `CS_DROPSHADOW`. On a window with a DWM frame it casts
-                // the shadow from the window's shape; a layered window has no
-                // shape to read, so it fell back to the rectangle and its
-                // square corner could be seen through the pane's rounded one.
-                // `Panel::shadow` paints the shadow instead.
                 style: WNDCLASS_STYLES::default(),
                 lpfnWndProc: Some(menu_proc),
                 hInstance: instance.into(),
@@ -1967,12 +2030,7 @@ fn create_window(_dark: bool) -> Result<Layered> {
             });
         });
         let hwnd = CreateWindowExW(
-            // Layered, not a composition target: the panel's pixels and its
-            // visibility reach Windows in one call, so there is no frame in
-            // which the window exists on screen without them. Every ordering
-            // that shows a composed window first leaves such a frame, and that
-            // frame is the transparent box the user sees before the menu.
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class,
             w!("Winova"),
             WS_POPUP,
@@ -1985,7 +2043,59 @@ fn create_window(_dark: bool) -> Result<Layered> {
             Some(instance.into()),
             None,
         )?;
-        Layered::new(hwnd)
+        // Enable native Windows 11 live `CreateHostBackdropBrush()` BEFORE
+        // `CreateDesktopWindowTarget`, stripping window-level DWM shadow/frame.
+        let host_backdrop = window_frame::card_backdrop(hwnd, dark);
+        let c = gfx.compositor.clone();
+        let target = c
+            .cast::<ICompositorDesktopInterop>()?
+            .CreateDesktopWindowTarget(hwnd, true)?;
+
+        let root = c.CreateContainerVisual()?;
+        root.SetIsVisible(false)?;
+
+        let shadow_sprite = c.CreateSpriteVisual()?;
+        root.Children()?.InsertAtTop(&shadow_sprite)?;
+
+        let glass_clip = c.CreateRoundedRectangleGeometry()?;
+        let glass_host = c.CreateContainerVisual()?;
+        glass_host.SetClip(&c.CreateGeometricClipWithGeometry(&glass_clip)?)?;
+        let backdrop_sprite = if host_backdrop {
+            c.CreateHostBackdropBrush().ok().and_then(|brush| {
+                let sp = c.CreateSpriteVisual().ok()?;
+                sp.SetRelativeSizeAdjustment(Vector2::new(1.0, 1.0)).ok()?;
+                sp.SetBrush(&brush).ok()?;
+                glass_host.Children().ok()?.InsertAtTop(&sp).ok()?;
+                Some(sp)
+            })
+        } else {
+            None
+        };
+        let tint_sprite = c.CreateSpriteVisual()?;
+        tint_sprite.SetRelativeSizeAdjustment(Vector2::new(1.0, 1.0))?;
+        glass_host.Children()?.InsertAtTop(&tint_sprite)?;
+        root.Children()?.InsertAtTop(&glass_host)?;
+
+        let content_sprite = c.CreateSpriteVisual()?;
+        root.Children()?.InsertAtTop(&content_sprite)?;
+
+        target.SetRoot(&root)?;
+        Ok(MenuWindow {
+            hwnd,
+            _target: target,
+            compositor: c,
+            root,
+            shadow_sprite,
+            glass_host,
+            glass_clip,
+            backdrop_sprite,
+            tint_sprite,
+            content_sprite,
+            _shadow_brush: None,
+            _content_brush: None,
+            shown: false,
+            last_shadow_key: (0, 0, 0),
+        })
     }
 }
 

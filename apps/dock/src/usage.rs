@@ -28,7 +28,7 @@ use windows::Win32::{
     UI::WindowsAndMessaging::PostMessageW,
 };
 
-const REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
+const REFRESH_INTERVAL: Duration = Duration::from_secs(3 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
@@ -59,6 +59,50 @@ impl Window {
             format!("{} h", self.minutes / 60)
         } else {
             format!("{} min", self.minutes)
+        }
+    }
+
+    /// Concise localized window label for Dynamic Island quota cards.
+    pub fn zh_label(&self) -> String {
+        if let Some(label) = &self.label {
+            label.clone()
+        } else if self.minutes >= 25 * 24 * 60 {
+            "月额度".to_owned()
+        } else if self.minutes >= 2 * 24 * 60 {
+            "周额度".to_owned()
+        } else if self.minutes == 300 {
+            "5 小时".to_owned()
+        } else if self.minutes >= 60 {
+            format!("{} 小时", self.minutes / 60)
+        } else {
+            format!("{} 分钟", self.minutes)
+        }
+    }
+
+    /// Compact reset countdown string (e.g. `2h 18m 后重置` or `11/20 08:00`).
+    pub fn reset_countdown_zh(&self) -> Option<String> {
+        let resets_at = self.resets_at?;
+        let secs = resets_at.signed_duration_since(Utc::now()).num_seconds();
+        if secs <= 60 {
+            return Some("即将重置".to_owned());
+        }
+        let mins = secs / 60;
+        let hours = mins / 60;
+        let days = hours / 24;
+        if days >= 2 {
+            Some(format!(
+                "{} 重置",
+                resets_at.with_timezone(&Local).format("%m/%d %H:%M")
+            ))
+        } else if hours >= 1 {
+            let rem_m = mins % 60;
+            if rem_m > 0 {
+                Some(format!("{hours}h {rem_m}m 后重置"))
+            } else {
+                Some(format!("{hours}h 后重置"))
+            }
+        } else {
+            Some(format!("{mins}m 后重置"))
         }
     }
 
@@ -317,6 +361,16 @@ impl Monitor {
     }
 
     pub fn refresh(&mut self, force: bool) {
+        self.refresh_with_interval(force, REFRESH_INTERVAL);
+    }
+
+    /// Smart throttled refresh: fetches in the background if `last_started` is
+    /// absent or older than `min_age` (or when active providers changed).
+    pub fn refresh_if_older_than(&mut self, min_age: Duration) {
+        self.refresh_with_interval(false, min_age);
+    }
+
+    fn refresh_with_interval(&mut self, force: bool, min_age: Duration) {
         if self.running.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -325,7 +379,7 @@ impl Monitor {
             && active == self.last_active
             && self
                 .last_started
-                .is_some_and(|then| then.elapsed() < REFRESH_INTERVAL)
+                .is_some_and(|then| then.elapsed() < min_age)
         {
             self.running.store(false, Ordering::Release);
             return;

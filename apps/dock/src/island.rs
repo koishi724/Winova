@@ -76,7 +76,7 @@ use crate::{
     gfx::{Gfx, Ink, LabelBrush},
     media::{self, Track},
     symbols as symbol,
-    type_scale::{BODY, CAPTION, LABEL, MICRO, STRONG},
+    type_scale::{BODY, CAPTION, LABEL, STRONG},
     usage::{self, Monitor as UsageMonitor, Provider},
     window_frame,
 };
@@ -88,15 +88,90 @@ const USAGE_CHANGED: u32 = WM_APP + 103;
 const FOREGROUND_CHANGED: u32 = WM_APP + 104;
 const CONFIG_SYNC: u32 = WM_APP + 105;
 const DISMISS_EXPANDED: u32 = WM_APP + 106;
+const BT_PROMPT_SHOW: u32 = WM_APP + 107;
+
+static PENDING_BT_PROMPT: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// Displays a brief interactive Dynamic Island prompt when a Winova-capable
+/// Bluetooth phone connects while `bt_sync` is not yet enabled. Clicking
+/// 「查看详情」 opens `winova-settings.exe --section phone`.
+pub fn show_bt_feature_prompt(device_id: String, device_name: String) {
+    if !ENABLED.load(Ordering::Acquire) {
+        return;
+    }
+    if bt_prompt_is_dismissed(&device_id) {
+        return;
+    }
+    if let Ok(mut slot) = PENDING_BT_PROMPT.lock() {
+        *slot = Some((device_id, device_name));
+    }
+    post(BT_PROMPT_SHOW);
+}
+
+fn bt_prompt_dismissed_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .map(|d| d.join("Winova").join("bt-prompt-dismissed.json"))
+}
+
+fn bt_prompt_is_dismissed(device_id: &str) -> bool {
+    let Some(path) = bt_prompt_dismissed_path() else {
+        return false;
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    serde_json::from_slice::<Vec<String>>(&bytes)
+        .ok()
+        .is_some_and(|list| list.iter().any(|id| id == device_id))
+}
+
+fn dismiss_bt_prompt_forever(device_id: &str) {
+    let Some(path) = bt_prompt_dismissed_path() else {
+        return;
+    };
+    let mut list: Vec<String> = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    if !list.iter().any(|id| id == device_id) {
+        list.push(device_id.to_owned());
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(bytes) = serde_json::to_vec_pretty(&list) {
+            let _ = std::fs::write(path, bytes);
+        }
+    }
+}
+
+/// Launches `winova-settings.exe --section <section>` detached from the shell.
+pub(crate) fn open_settings_section(section: &str) {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(dir) = exe.parent() else {
+        return;
+    };
+    let settings = dir.join("winova-settings.exe");
+    if settings.is_file() {
+        let _ = std::process::Command::new(settings)
+            .args(["--section", section])
+            .spawn();
+    }
+}
 
 // Timers (all stopped when idle/hidden)
 const ANIM_TIMER: usize = 1;
 const EXPIRY_TIMER: usize = 2;
 const OUTSIDE_TIMER: usize = 3;
+/// Background smart auto-refresh for AI provider quotas (no manual button needed).
+const USAGE_TIMER: usize = 4;
 
 const FRAME_MS: u32 = 16;
 const EXPIRY_MS: u32 = 250;
 const OUTSIDE_MS: u32 = 50;
+const USAGE_AUTO_MS: u32 = 3 * 60 * 1000;
 
 // Plump Apple-grade visual tokens (logical px at 96 DPI).
 // Generous pill backdrop around unchanged inner content sizes so circular left
@@ -472,12 +547,20 @@ struct ProgressActivity {
     expires_at: Option<Instant>,
 }
 
+#[derive(Clone, Debug)]
+struct BtPromptActivity {
+    device_id: String,
+    device_name: String,
+    expires_at: Instant,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SlotKind {
     Approval,
     Call,
     LockCountdown,
     Sms,
+    BtPrompt,
     Toast,
     Progress,
     Agent,
@@ -503,6 +586,8 @@ enum HitAction {
     CancelLock,
     ApproveAgent,
     RejectAgent,
+    OpenBtFeatureSettings,
+    DismissBtPrompt,
 }
 
 struct HitZone {
@@ -575,6 +660,7 @@ struct DynamicIsland {
     lock_countdown: Option<LockCountdownActivity>,
     agent: Option<AgentActivity>,
     sms: Option<SmsActivity>,
+    bt_prompt: Option<BtPromptActivity>,
     toast: Option<ToastActivity>,
     progress: Option<ProgressActivity>,
 
@@ -688,7 +774,16 @@ impl DynamicIsland {
             .ok();
 
         let media_watch = media::Watch::start(hwnd, MEDIA_CHANGED);
-        let usage = Some(UsageMonitor::new(hwnd.0 as isize, USAGE_CHANGED));
+        let mut usage_mon = UsageMonitor::new(hwnd.0 as isize, USAGE_CHANGED);
+        // Smart background warm-up & periodic auto-refresh timer so quotas are
+        // always fresh without the user ever clicking a manual Refresh button.
+        if usage::active_providers().any() {
+            usage_mon.refresh(false);
+        }
+        unsafe {
+            SetTimer(Some(hwnd), USAGE_TIMER, USAGE_AUTO_MS, None);
+        }
+        let usage = Some(usage_mon);
 
         Ok(Self {
             hwnd,
@@ -734,6 +829,7 @@ impl DynamicIsland {
             lock_countdown: None,
             agent: None,
             sms: None,
+            bt_prompt: None,
             toast: None,
             progress: None,
             expanded: None,
@@ -769,6 +865,7 @@ impl DynamicIsland {
         let has_call = self.call.as_ref().is_some_and(|c| now < c.expires_at);
         let has_lock = self.lock_countdown.is_some();
         let has_sms = self.sms.as_ref().is_some_and(|s| now < s.expires_at);
+        let has_bt_prompt = self.bt_prompt.as_ref().is_some_and(|b| now < b.expires_at);
         let has_toast = self.toast.as_ref().is_some_and(|t| now < t.expires_at);
         let has_progress = self
             .progress
@@ -789,6 +886,9 @@ impl DynamicIsland {
         }
         if has_sms {
             active.push(SlotKind::Sms);
+        }
+        if has_bt_prompt {
+            active.push(SlotKind::BtPrompt);
         }
         if has_toast {
             active.push(SlotKind::Toast);
@@ -834,10 +934,10 @@ impl DynamicIsland {
                     (356.0, if has_timeline { 162.0 } else { 146.0 })
                 }
                 SlotKind::Sms => (348.0, 140.0),
+                SlotKind::BtPrompt => (368.0, 134.0),
                 SlotKind::Agent => {
-                    let count = usage::active_providers().count();
-                    let extra = if count > 0 { 52.0 + ((count.saturating_sub(1)) / 2) as f32 * 26.0 } else { 0.0 };
-                    (372.0, 138.0 + extra)
+                    let extra = self.usage_section_height();
+                    (382.0, 122.0 + extra)
                 }
                 SlotKind::Progress => (352.0, 128.0),
                 SlotKind::Toast => (330.0, 106.0),
@@ -854,6 +954,7 @@ impl DynamicIsland {
             SlotKind::Call => 278.0,
             SlotKind::LockCountdown => 258.0,
             SlotKind::Sms => 250.0,
+            SlotKind::BtPrompt => 264.0,
             SlotKind::Toast => 222.0,
             SlotKind::Progress => 232.0,
             SlotKind::Music => 212.0,
@@ -916,6 +1017,10 @@ impl DynamicIsland {
                                 self.check_pop.target = 1.0;
                                 trigger_glow = Some(EMERALD);
                                 emit_sound(IslandSoundCue::AiDone);
+                                // Smart refresh right after an agent finishes a task.
+                                if let Some(u) = &mut self.usage {
+                                    u.refresh_if_older_than(Duration::from_secs(60));
+                                }
                             } else if other == AgentRunState::Waiting {
                                 trigger_glow = Some(AMBER);
                             } else {
@@ -1254,6 +1359,13 @@ impl DynamicIsland {
             }
             changed = true;
         }
+        if self.bt_prompt.as_ref().is_some_and(|b| now >= b.expires_at) {
+            self.bt_prompt = None;
+            if self.expanded == Some(SlotKind::BtPrompt) {
+                self.expanded = None;
+            }
+            changed = true;
+        }
         if self.toast.as_ref().is_some_and(|t| now >= t.expires_at) {
             self.toast = None;
             if self.expanded == Some(SlotKind::Toast) {
@@ -1308,6 +1420,7 @@ impl DynamicIsland {
         self.approval.is_some()
             || self.call.is_some()
             || self.sms.is_some()
+            || self.bt_prompt.is_some()
             || self.toast.is_some()
             || self.progress.as_ref().is_some_and(|p| p.expires_at.is_some())
             || self.agent.as_ref().is_some_and(|a| a.ack_deadline.is_some())
@@ -1699,6 +1812,7 @@ impl DynamicIsland {
                 SlotKind::Music => self.draw_expanded_music(gfx, w, h, pad)?,
                 SlotKind::Agent => self.draw_expanded_agent(gfx, w, h, pad)?,
                 SlotKind::Sms => self.draw_expanded_sms(gfx, w, h, pad)?,
+                SlotKind::BtPrompt => self.draw_expanded_bt_prompt(gfx, w, h, pad)?,
                 SlotKind::Progress => self.draw_expanded_progress(gfx, w, h, pad)?,
                 SlotKind::Toast => self.draw_expanded_toast(gfx, w, h, pad)?,
             }
@@ -2020,6 +2134,24 @@ impl DynamicIsland {
                 let btn = gfx.ui_text_brush(txt, scale, 10.5, Weight::Semibold, Ink::Light, None)?;
                 self.place_label(layers, &btn, pill_x + (pill_w - btn.width) / 2.0, pill_y + (pill_h - btn.height) / 2.0, 0.98)?;
                 self._labels.push(btn);
+            }
+
+            SlotKind::BtPrompt => {
+                let Some(prompt) = self.bt_prompt.clone() else {
+                    return Ok(());
+                };
+                let badge = self.px(22.0);
+                let by = ((h - badge) / 2.0).round();
+                let left = if is_primary { by } else { ((w - badge) / 2.0).round() };
+                self.draw_toast_icon(gfx, layers, ToastKind::Bluetooth, left, by, badge)?;
+                if !is_primary {
+                    return Ok(());
+                }
+                let text = format!("{} · 支持蓝牙互联", prompt.device_name);
+                let max_text = (w - self.px(52.0)).max(self.px(50.0));
+                let label = gfx.text_brush_fitted(&text, scale, CAPTION, true, Ink::Light, max_text)?;
+                self.place_label(layers, &label, left + badge + self.px(8.0), (h - label.height) / 2.0, 0.96)?;
+                self._labels.push(label);
             }
 
             SlotKind::Toast => {
@@ -2482,69 +2614,259 @@ impl DynamicIsland {
             HitAction::DismissAgent,
         )?;
 
-        // Unified multi-provider AI quota grid (supports all 6 providers in usage.rs)
+        // Unified multi-provider AI quota cards (5h + Weekly split, smart auto-sync)
         let active = usage::active_providers();
         if active.any()
             && let Some(mon) = &self.usage
         {
             let snap = mon.snapshot();
+            let refreshing = mon.is_refreshing();
             let div = c.CreateSpriteVisual()?;
             div.SetSize(Vector2::new(w - self.px(36.0), 1.0))?;
-            div.SetOffset(Vector3::new(self.px(18.0), self.px(114.0), 0.0))?;
-            div.SetBrush(&c.CreateColorBrushWithColor(rgba(255, 255, 255, 22))?)?;
+            div.SetOffset(Vector3::new(self.px(18.0), self.px(112.0), 0.0))?;
+            div.SetBrush(&c.CreateColorBrushWithColor(rgba(255, 255, 255, 20))?)?;
             layers.InsertAtTop(&div)?;
 
-            let hdr = gfx.ui_text_brush("AI 额度概览", scale, 10.5, Weight::Semibold, Ink::Light, None)?;
-            self.place_label(&layers, &hdr, self.px(18.0), self.px(120.0), 0.56)?;
+            let hdr = gfx.ui_text_brush("AI 额度", scale, 11.0, Weight::Semibold, Ink::Light, None)?;
+            self.place_label(&layers, &hdr, self.px(18.0), self.px(120.0), 0.62)?;
             self._labels.push(hdr);
-
-            let ref_w = self.px(48.0);
-            let ref_h = self.px(20.0);
-            let ref_x = w - self.px(18.0) - ref_w;
-            let ref_y = self.px(118.0);
-            add_rounded_shape(&c, &layers, ref_x, ref_y, ref_w, ref_h, ref_h / 2.0, rgba(255, 255, 255, 20), None)?;
-            let rl = gfx.ui_text_brush("刷新", scale, 10.5, Weight::Medium, Ink::Light, None)?;
-            self.place_label(&layers, &rl, ref_x + (ref_w - rl.width) / 2.0, ref_y + (ref_h - rl.height) / 2.0, 0.84)?;
-            self._labels.push(rl);
-            self.hits.push(HitZone {
-                bounds: (pad + ref_x, pad + ref_y, pad + ref_x + ref_w, pad + ref_y + ref_h),
-                action: HitAction::RefreshUsage,
-            });
 
             let active_list: Vec<Provider> = Provider::ALL
                 .into_iter()
                 .filter(|p| active.has(*p))
                 .collect();
-            let col_w = (w - self.px(46.0)) / 2.0;
-            for (idx, provider) in active_list.iter().enumerate() {
-                let col = (idx % 2) as f32;
-                let row = (idx / 2) as f32;
-                let px_x = self.px(18.0) + col * (col_w + self.px(10.0));
-                let px_y = self.px(142.0) + row * self.px(26.0);
-                if px_y + self.px(20.0) > h {
+            let newest_age = active_list
+                .iter()
+                .filter_map(|p| snap.get(*p).age_minutes())
+                .min();
+            let sync_text = if refreshing {
+                "自动同步中…".to_owned()
+            } else {
+                match newest_age {
+                    Some(0) => "自动同步 · 刚刚".to_owned(),
+                    Some(m) => format!("自动同步 · {m} 分钟前"),
+                    None => "自动同步".to_owned(),
+                }
+            };
+            let sync_lbl = gfx.ui_text_brush(&sync_text, scale, 10.0, Weight::Regular, Ink::Light, None)?;
+            self.place_label(
+                &layers,
+                &sync_lbl,
+                w - self.px(18.0) - sync_lbl.width,
+                self.px(121.0),
+                0.42,
+            )?;
+            self._labels.push(sync_lbl);
+
+            let card_x = self.px(18.0);
+            let card_w = w - self.px(36.0);
+            let card_r = self.px(10.0);
+            let mut cur_y = self.px(140.0);
+
+            for provider in &active_list {
+                let u = snap.get(*provider);
+                let rows: Vec<&usage::Window> = u.windows.iter().take(2).collect();
+                let card_h = if rows.len() >= 2 {
+                    self.px(74.0)
+                } else {
+                    self.px(54.0)
+                };
+                if cur_y + card_h > h - self.px(6.0) {
                     break;
                 }
-                let u = snap.get(*provider);
-                let pct_opt = u.main_window().map(|mw| mw.used_percent);
-                let txt = match pct_opt {
-                    Some(p) => format!("{}  {}%", provider.name(), p),
-                    None => format!("{}  —", provider.name()),
-                };
-                let tl = gfx.text_brush_fitted(&txt, scale, MICRO, false, Ink::Light, col_w)?;
-                self.place_label(&layers, &tl, px_x, px_y, 0.86)?;
-                self._labels.push(tl);
 
-                let bar_y = px_y + self.px(15.0);
-                let bar_h = self.px(3.5);
-                add_rounded_shape(&c, &layers, px_x, bar_y, col_w, bar_h, bar_h / 2.0, rgba(255, 255, 255, 26), None)?;
-                if let Some(p) = pct_opt {
-                    let fill_w = (col_w * f32::from(p) / 100.0).max(bar_h);
-                    let bar_col = if p >= 85 { AMBER } else { SKY };
-                    add_rounded_shape(&c, &layers, px_x, bar_y, fill_w, bar_h, bar_h / 2.0, bar_col, None)?;
+                // Sleek elevated dark surface card
+                add_rounded_shape(
+                    &c,
+                    &layers,
+                    card_x,
+                    cur_y,
+                    card_w,
+                    card_h,
+                    card_r,
+                    rgba(255, 255, 255, 16),
+                    Some(rgba(255, 255, 255, 24)),
+                )?;
+
+                // Card top row: circular-clipped provider mark + name + reset/status
+                let icon_side = self.px(16.0);
+                let icon_x = card_x + self.px(11.0);
+                let icon_y = cur_y + self.px(9.0);
+                self.draw_provider_icon(gfx, &layers, *provider, icon_x, icon_y, icon_side)?;
+
+                let name_lbl = gfx.ui_text_brush(
+                    provider.name(),
+                    scale,
+                    11.5,
+                    Weight::Semibold,
+                    Ink::Light,
+                    None,
+                )?;
+                self.place_label(
+                    &layers,
+                    &name_lbl,
+                    icon_x + icon_side + self.px(7.0),
+                    cur_y + self.px(8.5),
+                    0.95,
+                )?;
+                self._labels.push(name_lbl);
+
+                let right_hint = if let Some(reset) = rows
+                    .first()
+                    .and_then(|win| win.reset_countdown_zh())
+                {
+                    Some(reset)
+                } else {
+                    match u.state {
+                        usage::State::Loading => Some("获取中…".to_owned()),
+                        usage::State::SignIn => Some("未登录".to_owned()),
+                        usage::State::Unavailable if rows.is_empty() => Some("暂不可用".to_owned()),
+                        _ => None,
+                    }
+                };
+                if let Some(hint) = right_hint {
+                    let hl = gfx.ui_text_brush(&hint, scale, 10.0, Weight::Regular, Ink::Light, None)?;
+                    self.place_label(
+                        &layers,
+                        &hl,
+                        card_x + card_w - self.px(11.0) - hl.width,
+                        cur_y + self.px(10.0),
+                        0.48,
+                    )?;
+                    self._labels.push(hl);
                 }
+
+                // Quota metric rows: separate 5-hour & weekly bars (full width!)
+                let row_left = card_x + self.px(11.0);
+                let row_right = card_x + card_w - self.px(11.0);
+                let label_col = self.px(44.0);
+                let pct_col = self.px(34.0);
+                let bar_x = row_left + label_col + self.px(6.0);
+                let bar_w = (row_right - pct_col - self.px(8.0) - bar_x).max(self.px(48.0));
+                let bar_h = self.px(5.0);
+
+                if rows.is_empty() {
+                    let bar_y = cur_y + self.px(36.0);
+                    let empty_lbl = gfx.ui_text_brush("额度", scale, 10.5, Weight::Medium, Ink::Light, None)?;
+                    self.place_label(&layers, &empty_lbl, row_left, cur_y + self.px(31.0), 0.56)?;
+                    self._labels.push(empty_lbl);
+                    add_rounded_shape(
+                        &c,
+                        &layers,
+                        bar_x,
+                        bar_y,
+                        bar_w,
+                        bar_h,
+                        bar_h / 2.0,
+                        rgba(255, 255, 255, 28),
+                        None,
+                    )?;
+                    let dash = gfx.ui_text_brush("—", scale, 10.5, Weight::Semibold, Ink::Light, None)?;
+                    self.place_label(&layers, &dash, row_right - dash.width, cur_y + self.px(31.0), 0.50)?;
+                    self._labels.push(dash);
+                } else {
+                    for (idx, win) in rows.iter().enumerate() {
+                        let ry = cur_y + self.px(31.0) + idx as f32 * self.px(20.0);
+                        let lbl_str = win.zh_label();
+                        let wl = gfx.text_brush_fitted(
+                            &lbl_str,
+                            scale,
+                            10.5,
+                            false,
+                            Ink::Light,
+                            label_col,
+                        )?;
+                        self.place_label(&layers, &wl, row_left, ry, 0.70)?;
+                        self._labels.push(wl);
+
+                        let bar_y = ry + self.px(5.0);
+                        add_rounded_shape(
+                            &c,
+                            &layers,
+                            bar_x,
+                            bar_y,
+                            bar_w,
+                            bar_h,
+                            bar_h / 2.0,
+                            rgba(255, 255, 255, 30),
+                            None,
+                        )?;
+                        let p = win.used_percent.min(100);
+                        if p > 0 {
+                            let fill_w = (bar_w * f32::from(p) / 100.0).max(bar_h).min(bar_w);
+                            let bar_col = if p >= 90 {
+                                CRIMSON
+                            } else if p >= 75 {
+                                AMBER
+                            } else if p >= 50 {
+                                SKY
+                            } else {
+                                EMERALD
+                            };
+                            add_rounded_shape(
+                                &c,
+                                &layers,
+                                bar_x,
+                                bar_y,
+                                fill_w,
+                                bar_h,
+                                bar_h / 2.0,
+                                bar_col,
+                                None,
+                            )?;
+                        }
+                        let pct_txt = format!("{p}%");
+                        let pl = gfx.ui_text_brush(&pct_txt, scale, 10.5, Weight::Semibold, Ink::Light, None)?;
+                        self.place_label(&layers, &pl, row_right - pl.width, ry, 0.92)?;
+                        self._labels.push(pl);
+                    }
+                }
+                cur_y += card_h + self.px(8.0);
             }
         }
         Ok(())
+    }
+
+    /// Computes exact logical height needed for the expanded AI quota section.
+    fn usage_section_height(&self) -> f32 {
+        let active = usage::active_providers();
+        if !active.any() {
+            return 0.0;
+        }
+        let Some(mon) = &self.usage else {
+            return 0.0;
+        };
+        let snap = mon.snapshot();
+        let mut h = 34.0; // divider + header row
+        for provider in Provider::ALL {
+            if !active.has(provider) {
+                continue;
+            }
+            let win_count = snap.get(provider).windows.len().min(2);
+            h += if win_count >= 2 { 74.0 } else { 54.0 } + 8.0;
+        }
+        h + 6.0
+    }
+
+    /// Draws a provider's icon clipped strictly to a circle (no disc backdrop).
+    fn draw_provider_icon(
+        &mut self,
+        gfx: &Gfx,
+        layers: &VisualCollection,
+        provider: Provider,
+        x: f32,
+        y: f32,
+        side: f32,
+    ) -> Result<()> {
+        let tool = match provider {
+            Provider::Claude => AgentTool::ClaudeCode,
+            Provider::Codex => AgentTool::Codex,
+            Provider::OpenCode => AgentTool::OpenCode,
+            Provider::Gemini => AgentTool::Antigravity,
+            Provider::Antigravity => AgentTool::Antigravity,
+            Provider::WorkBuddy => AgentTool::WorkBuddy,
+        };
+        self.draw_agent_icon(gfx, layers, &tool, x, y, side)
     }
 
     fn draw_expanded_sms(&mut self, gfx: &Gfx, w: f32, h: f32, pad: f32) -> Result<()> {
@@ -2650,6 +2972,62 @@ impl DynamicIsland {
             bounds: (pad, pad, pad + w, pad + h),
             action: HitAction::Collapse,
         });
+        Ok(())
+    }
+
+    fn draw_expanded_bt_prompt(&mut self, gfx: &Gfx, w: f32, h: f32, pad: f32) -> Result<()> {
+        let Some(prompt) = self.bt_prompt.clone() else {
+            return Ok(());
+        };
+        let layers = self.pill_content.Children()?;
+        let scale = self.scale;
+
+        let badge = self.px(38.0);
+        self.draw_toast_icon(gfx, &layers, ToastKind::Bluetooth, self.px(20.0), self.px(18.0), badge)?;
+
+        let tx = self.px(70.0);
+        let title_str = format!("已连接 {}", prompt.device_name);
+        let title = gfx.text_brush_fitted(&title_str, scale, STRONG, true, Ink::Light, w - tx - self.px(20.0))?;
+        self.place_label(&layers, &title, tx, self.px(18.0), 0.98)?;
+        self._labels.push(title);
+
+        let sub = gfx.text_brush_fitted(
+            "支持 Winova 蓝牙来电、验证码与通知互联",
+            scale,
+            CAPTION,
+            false,
+            Ink::Light,
+            w - tx - self.px(20.0),
+        )?;
+        self.place_label(&layers, &sub, tx, self.px(42.0), 0.68)?;
+        self._labels.push(sub);
+
+        let btn_h = self.px(32.0);
+        let btn_y = h - self.px(18.0) - btn_h;
+        let next_x = self.add_action_pill(
+            gfx,
+            &layers,
+            pad,
+            self.px(20.0),
+            btn_y,
+            btn_h,
+            "查看详情",
+            rgba(255, 255, 255, 238),
+            Ink::Dark,
+            HitAction::OpenBtFeatureSettings,
+        )?;
+        let _ = self.add_action_pill(
+            gfx,
+            &layers,
+            pad,
+            next_x + self.px(10.0),
+            btn_y,
+            btn_h,
+            "不再提示",
+            rgba(255, 255, 255, 24),
+            Ink::Light,
+            HitAction::DismissBtPrompt,
+        )?;
         Ok(())
     }
 
@@ -2787,9 +3165,10 @@ impl DynamicIsland {
         Ok(x + w)
     }
 
-    /// Draws each AI tool's crisp monochrome brand mark centered inside a
-    /// unified circular medallion so every Dynamic Island left icon hugs the
-    /// pill's semicircular end concentrically.
+    /// Draws each AI tool's crisp brand icon inside a pure circular mask with
+    /// NO colored circle disc backdrop: freeform transparent marks (Antigravity,
+    /// Claude, Codex, OpenCode) float cleanly on the black island, while
+    /// full-bleed square icons (WorkBuddy) are naturally clipped into a circle.
     fn draw_agent_icon(
         &mut self,
         gfx: &Gfx,
@@ -2799,35 +3178,36 @@ impl DynamicIsland {
         y: f32,
         side: f32,
     ) -> Result<()> {
-        let (r, g, b) = tool.accent_rgb();
-        add_rounded_shape(
-            &self.compositor,
-            layers,
-            x,
-            y,
-            side,
-            side,
-            side / 2.0,
-            rgba(r, g, b, 52),
-            Some(rgba(r, g, b, 130)),
-        )?;
-        let sym = match tool {
-            AgentTool::ClaudeCode => symbol::AI_CLAUDE_W,
-            AgentTool::Codex => symbol::AI_CODEX_W,
-            AgentTool::Antigravity => symbol::AI_ANTIGRAVITY_W,
-            AgentTool::OpenCode => symbol::AI_OPENCODE_W,
-            AgentTool::WorkBuddy => symbol::AI_WORKBUDDY_W,
-            AgentTool::Custom(_) => symbol::AI_ANTIGRAVITY_W,
+        let c = self.compositor.clone();
+        let host = c.CreateContainerVisual()?;
+        host.SetSize(Vector2::new(side, side))?;
+        host.SetOffset(Vector3::new(x.round(), y.round(), 0.0))?;
+        let clip_geom = c.CreateRoundedRectangleGeometry()?;
+        clip_geom.SetSize(Vector2::new(side, side))?;
+        clip_geom.SetCornerRadius(Vector2::new(side / 2.0, side / 2.0))?;
+        host.SetClip(&c.CreateGeometricClipWithGeometry(&clip_geom)?)?;
+
+        let (sym, fill_ratio) = match tool {
+            AgentTool::ClaudeCode => (symbol::AI_CLAUDE_W, 0.88),
+            AgentTool::Codex => (symbol::AI_CODEX_W, 0.88),
+            AgentTool::Antigravity => (symbol::AI_ANTIGRAVITY_W, 0.88),
+            AgentTool::OpenCode => (symbol::AI_OPENCODE_W, 0.88),
+            AgentTool::WorkBuddy => (symbol::AI_WORKBUDDY_W, 1.0),
+            AgentTool::Custom(_) => (symbol::AI_ANTIGRAVITY_W, 0.88),
         };
-        let glyph_size = (side * 0.64).round().max(12.0) as u32;
+        let glyph_size = (side * fill_ratio).round().max(12.0) as u32;
         let brush = gfx.symbol_brush(sym, glyph_size)?;
-        self.place_label(
-            layers,
-            &brush,
-            x + (side - brush.width) / 2.0,
-            y + (side - brush.height) / 2.0,
-            0.98,
-        )?;
+        let sp = c.CreateSpriteVisual()?;
+        sp.SetSize(Vector2::new(brush.width, brush.height))?;
+        sp.SetOffset(Vector3::new(
+            ((side - brush.width) / 2.0).round(),
+            ((side - brush.height) / 2.0).round(),
+            0.0,
+        ))?;
+        sp.SetBrush(&brush.brush)?;
+        sp.SetOpacity(0.98)?;
+        host.Children()?.InsertAtTop(&sp)?;
+        layers.InsertAtTop(&host)?;
         self._labels.push(brush);
         Ok(())
     }
@@ -2934,6 +3314,11 @@ impl DynamicIsland {
         match action {
             HitAction::Expand(slot) => {
                 self.expanded = Some(slot);
+                if slot == SlotKind::Agent
+                    && let Some(u) = &mut self.usage
+                {
+                    u.refresh_if_older_than(Duration::from_secs(60));
+                }
                 self.on_state_changed(gfx, true)?;
             }
             HitAction::Collapse => {
@@ -2964,6 +3349,19 @@ impl DynamicIsland {
             }
             HitAction::DismissSms => {
                 self.sms = None;
+                self.expanded = None;
+                self.on_state_changed(gfx, false)?;
+            }
+            HitAction::OpenBtFeatureSettings => {
+                self.bt_prompt = None;
+                self.expanded = None;
+                self.on_state_changed(gfx, false)?;
+                open_settings_section("phone");
+            }
+            HitAction::DismissBtPrompt => {
+                if let Some(p) = self.bt_prompt.take() {
+                    dismiss_bt_prompt_forever(&p.device_id);
+                }
                 self.expanded = None;
                 self.on_state_changed(gfx, false)?;
             }
@@ -3113,6 +3511,7 @@ impl Drop for DynamicIsland {
             let _ = KillTimer(Some(self.hwnd), ANIM_TIMER);
             let _ = KillTimer(Some(self.hwnd), EXPIRY_TIMER);
             let _ = KillTimer(Some(self.hwnd), OUTSIDE_TIMER);
+            let _ = KillTimer(Some(self.hwnd), USAGE_TIMER);
             let _ = DestroyWindow(self.hwnd);
         }
     }
@@ -3149,7 +3548,7 @@ unsafe extern "system" fn island_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                         && let Some(island) = g.as_mut()
                         && island.expanded == Some(SlotKind::Agent)
                     {
-                        let _ = island.rebuild_content(gfx);
+                        let _ = island.on_state_changed(gfx, false);
                     }
                 });
             });
@@ -3177,6 +3576,30 @@ unsafe extern "system" fn island_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                     }
                 });
             });
+        }
+        BT_PROMPT_SHOW => {
+            let pending = PENDING_BT_PROMPT.lock().ok().and_then(|mut g| g.take());
+            if let Some((device_id, device_name)) = pending {
+                crate::app::with_gfx(|gfx| {
+                    ISLAND.with(|cell| {
+                        if let Ok(mut g) = cell.try_borrow_mut()
+                            && let Some(island) = g.as_mut()
+                        {
+                            island.bt_prompt = Some(BtPromptActivity {
+                                device_id,
+                                device_name,
+                                expires_at: Instant::now() + Duration::from_secs(12),
+                            });
+                            island.expanded = Some(SlotKind::BtPrompt);
+                            island.rim_accent = SKY;
+                            if !island.lite() {
+                                island.rim_glow = 0.85;
+                            }
+                            let _ = island.on_state_changed(gfx, true);
+                        }
+                    });
+                });
+            }
         }
         WM_TIMER if w.0 == ANIM_TIMER => {
             ISLAND.with(|cell| {
@@ -3207,6 +3630,17 @@ unsafe extern "system" fn island_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                         let _ = island.check_outside_click(gfx);
                     }
                 });
+            });
+        }
+        WM_TIMER if w.0 == USAGE_TIMER => {
+            ISLAND.with(|cell| {
+                if let Ok(mut g) = cell.try_borrow_mut()
+                    && let Some(island) = g.as_mut()
+                    && usage::active_providers().any()
+                    && let Some(u) = &mut island.usage
+                {
+                    u.refresh(false);
+                }
             });
         }
         WM_LBUTTONUP => {

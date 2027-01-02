@@ -52,6 +52,13 @@ unsafe impl Send for ManagedContent {}
 
 static DROP_CHILD: Mutex<Option<Managed>> = Mutex::new(None);
 static BT_CHILD: Mutex<Option<ManagedBt>> = Mutex::new(None);
+static BT_SYNC_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Returns true when Winova's native Bluetooth phone-sync sidecar is enabled.
+#[must_use]
+pub fn bt_sync_enabled() -> bool {
+    BT_SYNC_ACTIVE.load(std::sync::atomic::Ordering::Acquire)
+}
 static CONTENT_CHILD: Mutex<Option<ManagedContent>> = Mutex::new(None);
 static AGENT_WATCH: Mutex<Option<AgentWatch>> = Mutex::new(None);
 static BLE_LOCK: Mutex<Option<(BleLockConfig, Arc<BleLockWatcher>)>> = Mutex::new(None);
@@ -216,6 +223,7 @@ pub fn sync(config: &Config) {
     sync_sound(&config.sound);
     sync_drop(config);
     sync_content(&config.content_search);
+    BT_SYNC_ACTIVE.store(config.bt_sync.enabled, std::sync::atomic::Ordering::Release);
     sync_bt(&config.bt_sync);
     sync_agent_watch(config.dynamic_island);
     sync_ble_lock(&config.ble_lock);

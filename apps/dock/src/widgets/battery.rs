@@ -191,7 +191,7 @@ fn build_entries(snapshot: &Snapshot) -> Vec<Entry> {
         entries.push(Entry {
             name: dev.name.clone(),
             percent: dev.battery,
-            charging: false,
+            charging: dev.charging,
             kind: dev.kind,
             is_host: false,
         });
@@ -331,6 +331,7 @@ fn paint_entries(
         let label = match entry.percent {
             Some(p) if entry.charging => format!("{p}% ⚡"),
             Some(p) => format!("{p}%"),
+            None if entry.charging => "充电中 ⚡".to_owned(),
             None => strings::text().battery_connected.to_owned(),
         };
         let label_color = match entry.percent {
@@ -410,7 +411,11 @@ fn paint_single(
         )?;
         card::centered(
             canvas,
-            strings::text().battery_connected,
+            if entry.charging {
+                "充电中 ⚡"
+            } else {
+                strings::text().battery_connected
+            },
             Rect::new(ox + s * 0.08, oy + s * 0.785, s * 0.84, s * 0.10),
             &cjk(s * 0.070, Weight::Regular),
             look.sub(),

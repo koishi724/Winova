@@ -50,6 +50,20 @@ const DEVPKEY_BLUETOOTH_BATTERY: DEVPROPKEY = DEVPROPKEY {
     pid: 2,
 };
 
+/// `PKEY_Devices_BatteryPlusCharging` (`{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 3`):
+/// Windows PnP charging indicator exposed by Bluetooth / HID battery drivers.
+const DEVPKEY_BLUETOOTH_BATTERY_CHARGING: DEVPROPKEY = DEVPROPKEY {
+    fmtid: GUID::from_u128(0x104EA319_6EE2_4701_BD47_8DDBF425BBE5),
+    pid: 3,
+};
+
+/// `PKEY_Devices_BatteryLifeState` (`{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 4`):
+/// secondary power/charging state byte/uint32 on newer Windows 11 Bluetooth stacks.
+const DEVPKEY_BLUETOOTH_BATTERY_STATE: DEVPROPKEY = DEVPROPKEY {
+    fmtid: GUID::from_u128(0x104EA319_6EE2_4701_BD47_8DDBF425BBE5),
+    pid: 4,
+};
+
 /// `DEVPKEY_Device_IsConnected` (`{83DA6326-97A6-4088-9453-A1923F573B29} 15`).
 const DEVPKEY_DEVICE_IS_CONNECTED: DEVPROPKEY = DEVPROPKEY {
     fmtid: GUID::from_u128(0x83DA6326_97A6_4088_9453_A1923F573B29),
@@ -86,6 +100,8 @@ pub struct BluetoothDevice {
     pub name: String,
     pub kind: DeviceKind,
     pub battery: Option<u8>,
+    pub charging: bool,
+    pub connected: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -136,6 +152,7 @@ pub(crate) struct RawPnpNode {
     pub container_id: Option<u128>,
     pub connected: bool,
     pub battery: Option<u8>,
+    pub charging: bool,
 }
 
 fn is_primary_bluetooth_device(instance_id: &str) -> bool {
@@ -208,9 +225,19 @@ fn infer_kind(name: &str, classes: &[String]) -> DeviceKind {
     DeviceKind::Other
 }
 
+#[cfg(test)]
 pub(crate) fn merge_pnp_nodes(nodes: &[RawPnpNode]) -> Vec<BluetoothDevice> {
+    merge_pnp_nodes_filtered(nodes, true)
+}
+
+pub(crate) fn merge_pnp_nodes_filtered(
+    nodes: &[RawPnpNode],
+    only_connected: bool,
+) -> Vec<BluetoothDevice> {
     let mut container_batteries: HashMap<u128, u8> = HashMap::new();
+    let mut container_charging: HashMap<u128, bool> = HashMap::new();
     let mut container_classes: HashMap<u128, Vec<String>> = HashMap::new();
+    let mut container_connected: HashMap<u128, bool> = HashMap::new();
 
     for node in nodes {
         let Some(cid) = node.container_id else {
@@ -221,6 +248,12 @@ pub(crate) fn merge_pnp_nodes(nodes: &[RawPnpNode]) -> Vec<BluetoothDevice> {
                 .entry(cid)
                 .and_modify(|existing| *existing = (*existing).max(level))
                 .or_insert(level);
+        }
+        if node.charging {
+            container_charging.insert(cid, true);
+        }
+        if node.connected {
+            container_connected.insert(cid, true);
         }
         if !node.class_name.is_empty() {
             container_classes
@@ -235,7 +268,15 @@ pub(crate) fn merge_pnp_nodes(nodes: &[RawPnpNode]) -> Vec<BluetoothDevice> {
     let mut devices = Vec::new();
 
     for node in nodes {
-        if !node.connected || !is_primary_bluetooth_device(&node.instance_id) {
+        if !is_primary_bluetooth_device(&node.instance_id) {
+            continue;
+        }
+        let connected = node.connected
+            || node
+                .container_id
+                .and_then(|cid| container_connected.get(&cid).copied())
+                .unwrap_or(false);
+        if only_connected && !connected {
             continue;
         }
         if let Some(cid) = node.container_id
@@ -251,9 +292,18 @@ pub(crate) fn merge_pnp_nodes(nodes: &[RawPnpNode]) -> Vec<BluetoothDevice> {
         if !seen_names.insert(name_key) {
             continue;
         }
-        let battery = node
-            .battery
-            .or_else(|| node.container_id.and_then(|cid| container_batteries.get(&cid).copied()));
+        let battery = if connected {
+            node.battery
+                .or_else(|| node.container_id.and_then(|cid| container_batteries.get(&cid).copied()))
+        } else {
+            None
+        };
+        let charging = connected
+            && (node.charging
+                || node
+                    .container_id
+                    .and_then(|cid| container_charging.get(&cid).copied())
+                    .unwrap_or(false));
         let classes = node
             .container_id
             .and_then(|cid| container_classes.get(&cid).map(Vec::as_slice))
@@ -264,30 +314,45 @@ pub(crate) fn merge_pnp_nodes(nodes: &[RawPnpNode]) -> Vec<BluetoothDevice> {
             name: name.to_owned(),
             kind,
             battery,
+            charging,
+            connected,
         });
     }
 
     devices.sort_by(|a, b| {
-        b.battery
-            .is_some()
-            .cmp(&a.battery.is_some())
+        b.connected
+            .cmp(&a.connected)
+            .then_with(|| b.battery.is_some().cmp(&a.battery.is_some()))
             .then_with(|| a.name.cmp(&b.name))
     });
     devices
 }
 
 /// Enumerates currently connected Bluetooth devices and resolves their battery
-/// levels across sibling PnP nodes sharing the same `ContainerId`.
+/// and charging states across sibling PnP nodes sharing the same `ContainerId`.
 #[must_use]
 pub fn read_connected_bluetooth() -> Vec<BluetoothDevice> {
-    let nodes = read_present_pnp_nodes();
-    merge_pnp_nodes(&nodes)
+    let nodes = read_pnp_nodes(true);
+    merge_pnp_nodes_filtered(&nodes, true)
 }
 
-fn read_present_pnp_nodes() -> Vec<RawPnpNode> {
-    // SAFETY: Standard SetupAPI enumeration over present PnP devices; the
-    // handle is freed unconditionally before returning.
-    let Ok(dev_info) = (unsafe { SetupDiGetClassDevsW(None, None, None, DIGCF_ALLCLASSES | DIGCF_PRESENT) }) else {
+/// Enumerates ALL paired Bluetooth devices (connected pinned first, followed by
+/// disconnected paired devices) for the macOS-style Control Center Bluetooth sheet.
+#[must_use]
+pub fn read_all_paired_bluetooth() -> Vec<BluetoothDevice> {
+    let nodes = read_pnp_nodes(false);
+    merge_pnp_nodes_filtered(&nodes, false)
+}
+
+fn read_pnp_nodes(only_present: bool) -> Vec<RawPnpNode> {
+    let flags = if only_present {
+        DIGCF_ALLCLASSES | DIGCF_PRESENT
+    } else {
+        DIGCF_ALLCLASSES
+    };
+    // SAFETY: Standard SetupAPI enumeration over PnP devices; the handle is
+    // freed unconditionally before returning.
+    let Ok(dev_info) = (unsafe { SetupDiGetClassDevsW(None, None, None, flags) }) else {
         return Vec::new();
     };
     let _guard = DevInfoGuard(dev_info);
@@ -309,19 +374,21 @@ fn read_present_pnp_nodes() -> Vec<RawPnpNode> {
             continue;
         };
         let is_bt = instance_id.to_ascii_uppercase().contains("BTH");
+        let is_primary = is_bt && is_primary_bluetooth_device(&instance_id);
         let battery = property_battery(dev_info, &info);
+        let charging = property_charging(dev_info, &info);
         let container_id = property_guid(dev_info, &info, &DEVPKEY_Device_ContainerId);
         // Only collect nodes that are Bluetooth-related, carry a battery reading,
         // or share a container that might classify a Bluetooth device.
-        if !is_bt && battery.is_none() && container_id.is_none() {
+        if !is_bt && battery.is_none() && !charging && container_id.is_none() {
             continue;
         }
         let connected = property_bool(dev_info, &info, &DEVPKEY_DEVICE_IS_CONNECTED).unwrap_or(false);
-        if !is_bt && battery.is_none() && !connected {
+        if !is_primary && !is_bt && battery.is_none() && !charging && !connected {
             continue;
         }
         let class_name = property_string(dev_info, &info, &DEVPKEY_Device_Class).unwrap_or_default();
-        let name = if is_bt && is_primary_bluetooth_device(&instance_id) {
+        let name = if is_primary {
             property_string(dev_info, &info, &DEVPKEY_Device_FriendlyName)
                 .or_else(|| property_string(dev_info, &info, &DEVPKEY_NAME))
                 .unwrap_or_default()
@@ -335,6 +402,7 @@ fn read_present_pnp_nodes() -> Vec<RawPnpNode> {
             container_id,
             connected,
             battery,
+            charging,
         });
     }
     nodes
@@ -405,6 +473,35 @@ fn property_battery(dev_info: HDEVINFO, info: &SP_DEVINFO_DATA) -> Option<u8> {
     }
 }
 
+fn property_charging(dev_info: HDEVINFO, info: &SP_DEVINFO_DATA) -> bool {
+    if let Some((ty, buf)) = property_raw(dev_info, info, &DEVPKEY_BLUETOOTH_BATTERY_CHARGING) {
+        if (ty == DEVPROP_TYPE_BOOLEAN || ty == DEVPROP_TYPE_BYTE) && !buf.is_empty() {
+            if buf[0] != 0 {
+                return true;
+            }
+        } else if ty == DEVPROP_TYPE_UINT32 && buf.len() >= 4 {
+            let val = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+            if val != 0 {
+                return true;
+            }
+        }
+    }
+    if let Some((ty, buf)) = property_raw(dev_info, info, &DEVPKEY_BLUETOOTH_BATTERY_STATE) {
+        if ty == DEVPROP_TYPE_BYTE && !buf.is_empty() {
+            // Bit 0 or value 1/2 indicates active charging on Windows BT/HID drivers.
+            if (buf[0] & 0x01) != 0 {
+                return true;
+            }
+        } else if ty == DEVPROP_TYPE_UINT32 && buf.len() >= 4 {
+            let val = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+            if (val & 0x01) != 0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn property_bool(dev_info: HDEVINFO, info: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Option<bool> {
     let (ty, buf) = property_raw(dev_info, info, key)?;
     (ty == DEVPROP_TYPE_BOOLEAN && !buf.is_empty()).then_some(buf[0] != 0)
@@ -466,6 +563,7 @@ impl Drop for WatcherRegistration {
 /// without polling and posts `message` to `window` when the list changes.
 pub struct Watch {
     state: Arc<Mutex<Vec<BluetoothDevice>>>,
+    paired: Arc<Mutex<Vec<BluetoothDevice>>>,
     stop: Arc<AtomicBool>,
     signal: Sender<Signal>,
     watcher: Option<WatcherRegistration>,
@@ -479,10 +577,12 @@ impl Watch {
         // Never block the UI thread with synchronous SetupAPI PnP enumeration;
         // the worker runs the initial scan immediately and notifies the window.
         let state = Arc::new(Mutex::new(Vec::new()));
+        let paired = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel::<Signal>();
 
         let state_bg = Arc::clone(&state);
+        let paired_bg = Arc::clone(&paired);
         let stop_bg = Arc::clone(&stop);
         let worker = thread::Builder::new()
             .name("winova-bt-battery".into())
@@ -507,17 +607,22 @@ impl Watch {
                     if stop_bg.load(Ordering::Relaxed) {
                         break;
                     }
-                    let next = read_connected_bluetooth();
-                    let changed = if let Ok(mut guard) = state_bg.lock() {
-                        if *guard != next {
-                            *guard = next;
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    };
+                    let all = read_all_paired_bluetooth();
+                    let next: Vec<BluetoothDevice> =
+                        all.iter().filter(|d| d.connected).cloned().collect();
+                    let mut changed = false;
+                    if let Ok(mut guard) = state_bg.lock()
+                        && *guard != next
+                    {
+                        *guard = next;
+                        changed = true;
+                    }
+                    if let Ok(mut guard) = paired_bg.lock()
+                        && *guard != all
+                    {
+                        *guard = all;
+                        changed = true;
+                    }
                     if changed && hwnd != 0 {
                         // SAFETY: Notification carries no pointers; target ignores if closed.
                         unsafe {
@@ -549,6 +654,7 @@ impl Watch {
         }
         Some(Self {
             state,
+            paired,
             stop,
             signal: tx,
             watcher,
@@ -562,6 +668,20 @@ impl Watch {
             .lock()
             .map(|guard| guard.clone())
             .unwrap_or_default()
+    }
+
+    /// Returns all paired Bluetooth devices (connected first, then offline paired).
+    #[must_use]
+    pub fn paired_devices(&self) -> Vec<BluetoothDevice> {
+        self.paired
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    /// Requests an asynchronous refresh (non-blocking).
+    pub fn request_refresh(&self) {
+        let _ = self.signal.send(Signal::Refresh);
     }
 }
 
@@ -651,6 +771,7 @@ mod tests {
                 container_id: Some(1),
                 connected: false,
                 battery: Some(90),
+                charging: false,
             },
             // Connected AirPods main device without direct battery key on DEV_ node.
             RawPnpNode {
@@ -660,6 +781,7 @@ mod tests {
                 container_id: Some(2),
                 connected: true,
                 battery: None,
+                charging: false,
             },
             // HFP child node in the same ContainerId holding DEVPKEY_Bluetooth_Battery.
             RawPnpNode {
@@ -669,6 +791,7 @@ mod tests {
                 container_id: Some(2),
                 connected: true,
                 battery: Some(75),
+                charging: true,
             },
             // Service profile node should not duplicate the primary device.
             RawPnpNode {
@@ -678,6 +801,7 @@ mod tests {
                 container_id: Some(2),
                 connected: true,
                 battery: None,
+                charging: false,
             },
             // Connected BLE mouse without battery exposed.
             RawPnpNode {
@@ -687,15 +811,18 @@ mod tests {
                 container_id: Some(3),
                 connected: true,
                 battery: None,
+                charging: false,
             },
         ];
         let devices = merge_pnp_nodes(&nodes);
         assert_eq!(devices.len(), 2);
         assert_eq!(devices[0].name, "AirPods Pro");
         assert_eq!(devices[0].battery, Some(75));
+        assert!(devices[0].charging);
         assert_eq!(devices[0].kind, DeviceKind::Audio);
         assert_eq!(devices[1].name, "MX Master 3S");
         assert_eq!(devices[1].battery, None);
+        assert!(!devices[1].charging);
         assert_eq!(devices[1].kind, DeviceKind::Input);
     }
 }

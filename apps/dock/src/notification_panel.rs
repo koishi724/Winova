@@ -614,19 +614,45 @@ impl Panel {
             let top = LIST_TOP + slot as f32 * ROW;
             match entry {
                 ListEntry::GroupHeader { app, count } => {
+                    // Align group title, 「收起」 and 「清除」 onto one crisp
+                    // horizontal baseline and match their clickable hit boxes
+                    // to the exact rendered text bounds.
+                    let row_mid = top + 24.0;
                     let label = format!("{app} ({count})");
                     let head = gfx.text_brush_colored(&label, self.scale, MICRO, Weight::Semibold, self.palette.sub)?;
-                    put(&c, &content, &head, self.px(PAD), self.px(top + 20.0))?;
+                    let head_y = self.px(row_mid) - head.height / 2.0;
+                    put(&c, &content, &head, self.px(PAD), head_y)?;
                     self._labels.push(head);
-                    let collapse = gfx.text_brush_colored("收起", self.scale, MICRO, Weight::Medium, self.palette.accent)?;
-                    put_right(&c, &content, &collapse, self.width - self.px(PAD + 38.0), self.px(top + ROW / 2.0))?;
-                    self._labels.push(collapse);
+
                     let clear = gfx.text_brush_colored("清除", self.scale, MICRO, Weight::Medium, self.palette.sub)?;
-                    put_right(&c, &content, &clear, self.width - self.px(PAD), self.px(top + ROW / 2.0))?;
+                    let clear_w_log = (clear.width / self.scale).max(28.0);
+                    let clear_right_log = WIDTH - PAD;
+                    let clear_y = self.px(row_mid) - clear.height / 2.0;
+                    put_right(&c, &content, &clear, self.px(clear_right_log), clear_y)?;
                     self._labels.push(clear);
+
+                    let collapse = gfx.text_brush_colored("收起", self.scale, MICRO, Weight::Medium, self.palette.accent)?;
+                    let collapse_w_log = (collapse.width / self.scale).max(28.0);
+                    let collapse_right_log = clear_right_log - clear_w_log - 14.0;
+                    let collapse_y = self.px(row_mid) - collapse.height / 2.0;
+                    put_right(&c, &content, &collapse, self.px(collapse_right_log), collapse_y)?;
+                    self._labels.push(collapse);
+
                     self.plates.push(self.rounded(1.0, 1.0, 0.5, rgba(0, 0, 0, 0))?);
-                    self.hits.push((WIDTH - PAD - 78.0, top + 10.0, 40.0, 32.0, Id::ToggleGroup(app.clone())));
-                    self.hits.push((WIDTH - PAD - 38.0, top + 10.0, 38.0, 32.0, Id::ClearGroup(app.clone())));
+                    self.hits.push((
+                        collapse_right_log - collapse_w_log - 8.0,
+                        row_mid - 16.0,
+                        collapse_w_log + 16.0,
+                        32.0,
+                        Id::ToggleGroup(app.clone()),
+                    ));
+                    self.hits.push((
+                        clear_right_log - clear_w_log - 8.0,
+                        row_mid - 16.0,
+                        clear_w_log + 16.0,
+                        32.0,
+                        Id::ClearGroup(app.clone()),
+                    ));
                 }
                 ListEntry::CollapsedStack { app, top: row, extra } => {
                     // 100% opaque luminance-stepped cards (zero alpha bleed-through!):

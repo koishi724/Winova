@@ -218,7 +218,7 @@ select:focus-visible {
   font-weight: 450;
   color: var(--ink-2);
   text-align: left;
-  transition: background 120ms ease, color 120ms ease;
+  transition: background 180ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms ease, opacity 160ms ease;
 }
 
 .nav-item:hover {
@@ -492,7 +492,7 @@ select:focus-visible {
   background: var(--toggle-off);
   position: relative;
   flex-shrink: 0;
-  transition: background 150ms ease;
+  transition: background 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 160ms ease;
 }
 
 .s-toggle[aria-checked="true"] {
@@ -508,7 +508,7 @@ select:focus-visible {
   border-radius: 50%;
   background: var(--toggle-knob);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
-  transition: transform 150ms ease, background 150ms ease;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), background 180ms ease;
 }
 
 .s-toggle[aria-checked="true"] .s-toggle-knob {
@@ -529,7 +529,7 @@ select:focus-visible {
   border-radius: 999px;
   font-size: 12px;
   color: var(--ink-2);
-  transition: background 130ms ease, color 130ms ease;
+  transition: background 200ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms ease, box-shadow 200ms ease, opacity 160ms ease;
 }
 
 .s-seg-btn:hover {
@@ -804,18 +804,42 @@ select:focus-visible {
   cursor: pointer;
   display: grid;
   place-items: center;
+  transition: background 180ms ease, color 180ms ease, border-color 180ms ease, transform 160ms ease;
 }
 .ext-filter-btn.is-on {
   background: var(--nav-active);
   color: var(--ink);
   border-color: var(--ink-3);
 }
+.ext-filter-collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  margin-bottom: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+  transition:
+    grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 190ms ease,
+    margin-bottom 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ext-filter-collapse.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  margin-bottom: 16px;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+.ext-filter-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
 .ext-filter-tray {
   background: var(--card-bg);
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 10px 12px;
-  margin-bottom: 16px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -845,6 +869,20 @@ select:focus-visible {
   align-items: center;
   gap: 5px;
   cursor: pointer;
+  transition: background 180ms ease, color 180ms ease, border-color 180ms ease, opacity 160ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .nav-item,
+  .s-toggle,
+  .s-toggle-knob,
+  .s-seg-btn,
+  .s-mode-card,
+  .ext-filter-btn,
+  .ext-filter-collapse,
+  .ext-chip {
+    transition: none !important;
+    transform: none !important;
+  }
 }
 .ext-chip.is-on {
   background: var(--toggle-on);
