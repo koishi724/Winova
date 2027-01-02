@@ -2908,6 +2908,25 @@ impl Desktop {
         if !moved.contains(&drag.index) {
             moved.push(drag.index);
         }
+        // If dropped onto the Right-Edge File Dock, stage the files there and
+        // leave the desktop layout untouched.
+        let mut drop_pt = POINT::default();
+        if unsafe { GetCursorPos(&mut drop_pt) }.is_ok()
+            && crate::file_shelf::contains_screen_point(drop_pt)
+        {
+            let paths: Vec<PathBuf> = moved
+                .iter()
+                .filter_map(|&idx| self.items.get(idx))
+                .map(|item| item.parsing.as_str())
+                .filter(|p| !p.starts_with("::{") && !p.starts_with("shell:"))
+                .map(PathBuf::from)
+                .collect();
+            if !paths.is_empty() {
+                crate::file_shelf::push_files(paths);
+                return Ok(());
+            }
+        }
+        crate::file_shelf::notify_local_drag(false);
         match self.state.arrange {
             shell::Arrange::Auto => {
                 // The grid moves as a block: every selected icon keeps its
@@ -2995,10 +3014,17 @@ impl Desktop {
         if !drag.moved {
             // First movement: build the copy once, then only move it.
             drag.moved = true;
+            // Pop the pure-white Right-Edge File Dock immediately when picking up
+            // a desktop file so the user can drop straight onto it.
+            crate::file_shelf::notify_local_drag(true);
             let gfx = self.gfx.clone();
             if let Err(error) = self.build_ghost(&gfx) {
                 eprintln!("muelle: escritorio: fantasma: {error:#}");
             }
+        }
+        let mut cur_pt = POINT::default();
+        if unsafe { GetCursorPos(&mut cur_pt) }.is_ok() {
+            crate::file_shelf::set_local_hover(crate::file_shelf::contains_screen_point(cur_pt));
         }
         // The copied icons follow the cursor and the originals stay in place,
         // as macOS does: what is under the pointer is what will be dropped.

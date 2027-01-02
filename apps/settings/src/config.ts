@@ -186,6 +186,7 @@ export const DOCK_BOTTOM_GAP = { min: 0, max: 48 } as const;
 export const loadConfig = () => invoke<Config>("get_config");
 export const defaultConfig = () => invoke<Config>("default_config");
 export const getInitialSection = () => invoke<string | null>("get_initial_section");
+export const revealWindow = () => invoke<void>("reveal_window");
 export const saveConfig = (config: Config) => invoke<Config>("set_config", { config });
 export const getAutostart = () => invoke<boolean>("get_autostart");
 export const setAutostart = (enabled: boolean) => invoke<void>("set_autostart", { enabled });

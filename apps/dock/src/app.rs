@@ -8364,6 +8364,23 @@ fn is_animating() -> bool {
     APP.with_borrow(|app| app.as_ref().is_some_and(App::is_animating))
 }
 
+/// Whether the user's current theme setting is dark mode (for surfaces like
+/// Launchpad's right-click menu to match the desktop menu color mode).
+pub(crate) fn is_dark() -> bool {
+    APP.with_borrow(|app| app.as_ref().is_none_or(|a| a.config.dark))
+}
+
+/// Whether the Dock still has active springs (used by Launchpad's modal loop
+/// so Dock magnification/shrink animations never freeze while Launchpad is open).
+pub(crate) fn dock_animating() -> bool {
+    is_animating()
+}
+
+/// Advances one Dock animation frame while Launchpad's modal loop is running.
+pub(crate) fn tick_dock() {
+    with_app_then("animación", App::tick);
+}
+
 /// Main loop. Sleeps while idle (0% CPU) and advances one frame per display
 /// refresh while an animation is running.
 ///

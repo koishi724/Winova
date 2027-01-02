@@ -1044,6 +1044,14 @@ fn fit_adaptive_bounds(window: &tauri::WebviewWindow) {
     }
 }
 
+/// Reveals the pre-sized, already-painted Settings window from the frontend
+/// after React commits its first frame, eliminating the white/black startup flash.
+#[tauri::command]
+fn reveal_window(window: tauri::WebviewWindow) {
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
 /// Opens the Settings window, or brings it forward if it is open.
 fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -1057,7 +1065,18 @@ fn show_window(app: &AppHandle) {
     };
     match WebviewWindowBuilder::from_config(app, config).and_then(|window| window.build()) {
         Ok(window) => {
+            // Apply native DWM corners and adaptive size while still hidden so
+            // the user never sees a white box shrink or flash black edges.
             fit_adaptive_bounds(&window);
+            // Safety fallback in case the WebView takes unexpectedly long.
+            let fallback = window.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(650));
+                if fallback.is_visible().ok() == Some(false) {
+                    let _ = fallback.show();
+                    let _ = fallback.set_focus();
+                }
+            });
         }
         Err(error) => {
             eprintln!("winova-settings: {error}");
@@ -1108,6 +1127,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_initial_section,
+            reveal_window,
             get_config,
             default_config,
             set_config,

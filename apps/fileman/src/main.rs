@@ -6943,8 +6943,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         (result, pending)
     }) {
         if let Some(paths) = pending {
+            notify_file_shelf_drag(true);
             let refs: Vec<&std::path::Path> = paths.iter().map(|path| path.as_path()).collect();
             let _ = muelle_shell::dragdrop::drag_out(&refs);
+            notify_file_shelf_drag(false);
             with_app_cell(hwnd, |app| app.reload());
             return LRESULT(0);
         }
@@ -6954,6 +6956,20 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     }
     // SAFETY: unhandled messages belong to the default procedure.
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
+/// Notifies Winova's Right-Edge File Dock (`WinovaFileShelf`) when Fileman
+/// starts or ends an OLE file drag so the white shelf card pops immediately.
+fn notify_file_shelf_drag(active: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_APP};
+    const WM_GLOBAL_DRAG: u32 = WM_APP + 241;
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(w!("WinovaFileShelf"), None)
+            && !hwnd.is_invalid()
+        {
+            let _ = PostMessageW(Some(hwnd), WM_GLOBAL_DRAG, WPARAM(usize::from(active)), LPARAM(0));
+        }
+    }
 }
 
 /// Safely borrows the `RefCell<App>` stored in `GWLP_USERDATA` for `hwnd`,

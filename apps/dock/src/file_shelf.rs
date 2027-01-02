@@ -286,6 +286,43 @@ pub fn window_hwnd() -> HWND {
     HWND(SHELF_HWND.load(Ordering::Acquire) as *mut _)
 }
 
+/// Returns true if `screen_pt` lies inside the currently visible File Dock card.
+#[must_use]
+pub fn contains_screen_point(screen_pt: POINT) -> bool {
+    let raw = SHELF_HWND.load(Ordering::Acquire);
+    if raw == 0 {
+        return false;
+    }
+    let expanded = SHELF.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.mode != ShelfMode::HiddenStrip))
+            .unwrap_or(false)
+    });
+    if !expanded {
+        return false;
+    }
+    let mut rect = RECT::default();
+    let ok = unsafe { GetWindowRect(HWND(raw as *mut _), &raw mut rect) }.is_ok();
+    ok && screen_pt.x >= rect.left
+        && screen_pt.x < rect.right
+        && screen_pt.y >= rect.top
+        && screen_pt.y < rect.bottom
+}
+
+/// Updates the drop highlight when a local Winova Desktop drag hovers over the card.
+pub fn set_local_hover(over: bool) {
+    SHELF.with(|cell| {
+        if let Ok(mut g) = cell.try_borrow_mut()
+            && let Some(s) = g.as_mut()
+            && s.dragging_over != over
+        {
+            s.dragging_over = over;
+            post_sync();
+        }
+    });
+}
+
 /// Called when a drag starts or ends locally inside Winova Desktop.
 pub fn notify_local_drag(active: bool) {
     let raw = SHELF_HWND.load(Ordering::Acquire);
@@ -442,7 +479,7 @@ impl FileShelf {
                 (unsafe { GetDpiForWindow(hwnd) } as f32 / 96.0).max(1.0),
             ));
 
-        let device = Device::new()?;
+        let device = gfx.device().clone();
         let mut canvas = Canvas::new(&device, 4, 4)?;
         canvas.set_scale(scale);
         let sprite = c.CreateSpriteVisual()?;

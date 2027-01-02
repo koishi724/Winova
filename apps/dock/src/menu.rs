@@ -1202,6 +1202,20 @@ impl Popup {
         // SAFETY: Our own window; the previous foreground is restored on close.
         let previous = unsafe {
             let previous = GetForegroundWindow();
+            // Pooled menu windows were created at startup; re-assert top of the
+            // topmost band so the menu always sits ABOVE full-screen topmost
+            // overlays such as Launchpad.
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                hwnd,
+                Some(windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
+                    | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE
+                    | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE,
+            );
             let _ = ShowWindow(hwnd, SW_SHOWNA);
             // In front with the focus, so keys reach it and clicks elsewhere
             // close it, as the native menu does.

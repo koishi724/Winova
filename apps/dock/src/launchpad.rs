@@ -72,7 +72,8 @@ use windows::{
                 ShowWindow, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE,
                 WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
                 WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL,
-                WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSW,
+                WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_TIMER,
+                WNDCLASSW,
                 WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
@@ -517,6 +518,8 @@ struct Pad {
     order: Vec<OrderSlot>,
     /// Arrange mode: a tile is being dragged to a place of its own choosing.
     arranging: bool,
+    /// Slot index currently previewed for live dodge animation while dragging.
+    dodge_slot: Option<usize>,
     /// What arrange mode says it is, at the bottom of the pad.
     hint_chip: SpriteVisual,
     /// The band the pointer is in while carrying a tile, the side it pages to
@@ -1070,6 +1073,7 @@ impl Pad {
             _hidden_label: None,
             order: Vec::new(),
             arranging: false,
+            dodge_slot: None,
             hint_chip,
             edge_band: None,
             edge_turned: None,
@@ -1846,6 +1850,7 @@ impl Pad {
     }
 
     fn layout_grid(&mut self) -> Result<()> {
+        self.dodge_slot = None;
         let (w, h) = self.size();
         let pitch_x = self.px(TILE_W);
         let pitch_y = self.px(TILE_H);
@@ -1878,6 +1883,7 @@ impl Pad {
                 GridItem::App(index) => &self.tiles[index].root,
                 GridItem::Folder(index) => &self.folder_tiles[index].root,
             };
+            let _ = root.StopAnimation(windows::core::h!("Offset"));
             root.SetOffset(Vector3::new(
                 x0 + page as f32 * w + column as f32 * pitch_x,
                 y0 + row as f32 * pitch_y,
@@ -2020,6 +2026,7 @@ impl Pad {
         if is_real_file {
             items.push(MenuItem::action(3, "打开文件所在位置"));
         }
+        items.push(MenuItem::action(6, "打开开始菜单位置"));
         items.push(MenuItem::action(4, "排列图标"));
         items.push(MenuItem::Separator);
         items.push(MenuItem::action(5, "从 Launchpad 隐藏"));
@@ -2028,8 +2035,10 @@ impl Pad {
             x: self.screen.left + x.round() as i32,
             y: self.screen.top + y.round() as i32,
         };
-        // Reuse the exact same frosted acrylic `crate::menu` panel used by Desktop and Dock.
-        crate::menu::open(gfx, self.hwnd, &items, anchor, Place::Below, true, Kind::Desktop)?;
+        // Reuse the exact same frosted acrylic `crate::menu` panel used by Desktop
+        // and Dock, synced to the user's current Dark/Light setting.
+        let dark = crate::app::is_dark();
+        crate::menu::open(gfx, self.hwnd, &items, anchor, Place::Below, dark, Kind::Desktop)?;
         Ok(())
     }
 
@@ -2930,7 +2939,8 @@ impl Pad {
             let animating = !self.appear.is_settled()
                 || !self.slide.is_settled()
                 || !self.zoom.is_settled()
-                || !self.launch.is_settled();
+                || !self.launch.is_settled()
+                || crate::app::dock_animating();
             if animating {
                 // Pump messages across ALL windows on the UI thread (bounded by
                 // `MESSAGES_PER_FRAME`) so the dock, menu bar, tray, and WGC
@@ -2998,6 +3008,9 @@ impl Pad {
                     slide_frames.clear();
                 }
                 self.apply()?;
+                if crate::app::dock_animating() {
+                    crate::app::tick_dock();
+                }
                 unsafe {
                     let _ = DwmFlush();
                 }
@@ -3032,6 +3045,9 @@ impl Pad {
                 // motion), so the frame is drawn even when nothing is left
                 // to animate.
                 self.apply()?;
+                if crate::app::dock_animating() {
+                    crate::app::tick_dock();
+                }
                 // The loop sat in `GetMessageW` for however long the pad was
                 // idle. Leaving `last_frame` there would hand the first frame
                 // of the next animation the whole idle gap, and the spring
@@ -3131,6 +3147,19 @@ impl Pad {
                             }
                         }
                     }
+                    (6, Some(GridItem::App(index))) => {
+                        if let Some(tile) = self.tiles.get(index) {
+                            let target = find_start_menu_location(&tile.app.name, &tile.app.id);
+                            let path = target.to_string_lossy().into_owned();
+                            let action = if target.is_file() {
+                                crate::shell_work::Action::Reveal { path }
+                            } else {
+                                crate::shell_work::Action::Open { id: path }
+                            };
+                            let _ = crate::shell_work::dispatch(action);
+                            return Handled::Close;
+                        }
+                    }
                     (4, _) => {
                         if self.open_folder.is_some() {
                             let _ = self.close_folder(gfx);
@@ -3155,12 +3184,12 @@ impl Pad {
                     }
                     if drag.moved && (self.arranging || drag.free) {
                         // Free placement: the tile goes where the pointer is,
-                        // and the ring shows the slot it will take.
+                        // and surrounding icons smoothly slide aside to make room.
                         let _ = self.follow_pointer(&drag);
                         if drag.free {
-                            let _ = self.mark_free_drop(x, y);
+                            let _ = self.mark_free_drop(drag.item, x, y);
                         } else {
-                            let _ = self.mark_drop(x, y);
+                            let _ = self.mark_drop(drag.item, x, y);
                         }
                     } else if drag.moved && matches!(drag.item, GridItem::App(_)) {
                         let _ = self.follow_pointer(&drag);
@@ -3292,10 +3321,16 @@ impl Pad {
             }
             // A real right click always carries the pointer position; drop the
             // positionless ones so a stray message cannot close a menu that a
-            // real click just opened.
+            // real click just opened. Open the context menu on `WM_RBUTTONUP`
+            // (matching Desktop & Widgets) so releasing the right button never
+            // steals focus back from the newly opened `crate::menu` popup.
             WM_RBUTTONDOWN if msg.lParam.0 == 0 => Handled::No,
             WM_RBUTTONDOWN => {
                 self.hide_menu();
+                Handled::Yes
+            }
+            WM_RBUTTONUP if msg.lParam.0 == 0 => Handled::No,
+            WM_RBUTTONUP => {
                 if self.rename.is_none() && !self.arranging {
                     match self.item_at(x, y) {
                         Some(item @ GridItem::App(_)) => {
@@ -3451,7 +3486,7 @@ impl Pad {
                             drag.free = true;
                             self.drag = Some(drag);
                             let _ = self.follow_pointer(&drag);
-                            let _ = self.mark_free_drop(x, y);
+                            let _ = self.mark_free_drop(drag.item, x, y);
                         }
                     }
                 }
@@ -3735,23 +3770,104 @@ impl Pad {
 
     /// Shows where the drop would land, or hides the ring when the pointer is
     /// off the grid.
-    fn mark_drop(&mut self, x: f32, y: f32) -> Result<()> {
+    /// Highlights the slot a drop would fill and smoothly dodges surrounding
+    /// tiles out of the way (macOS Launchpad arrange feel).
+    fn mark_drop(&mut self, dragged: GridItem, x: f32, y: f32) -> Result<()> {
         match self.arrange_slot(x, y) {
-            Some(index) => self.place_ring(index),
+            Some(index) => {
+                self.place_ring(index)?;
+                self.preview_dodge(dragged, Some(index))
+            }
             None => {
                 self.selection.SetIsVisible(false)?;
                 self.selection_edge.SetIsVisible(false)?;
-                Ok(())
+                self.preview_dodge(dragged, None)
             }
         }
     }
 
-    /// The same ring for a tile that came out of a folder. That one always
-    /// lands somewhere, so the ring never goes away: it shows the slot the
-    /// tile will take, nearest to the pointer.
-    fn mark_free_drop(&mut self, x: f32, y: f32) -> Result<()> {
-        let slot = self.main_slot_at(x, y);
-        self.place_ring(slot.min(self.filtered.len().saturating_sub(1)))
+    /// The same ring + live dodge for a tile that came out of a folder.
+    fn mark_free_drop(&mut self, dragged: GridItem, x: f32, y: f32) -> Result<()> {
+        let slot = self.main_slot_at(x, y).min(self.filtered.len().saturating_sub(1));
+        self.place_ring(slot)?;
+        self.preview_dodge(dragged, Some(slot))
+    }
+
+    /// Smoothly slides non-dragged tiles aside via GPU-composited DComp
+    /// `Vector3KeyFrameAnimation` whenever the hovered drop slot changes.
+    fn preview_dodge(&mut self, dragged: GridItem, target: Option<usize>) -> Result<()> {
+        if self.dodge_slot == target {
+            return Ok(());
+        }
+        self.dodge_slot = target;
+
+        let (w, _) = self.size();
+        let (x0, y0, pitch_x) = self.grid_origin();
+        let pitch_y = self.px(TILE_H);
+        let per_page = (self.columns * self.rows).max(1);
+        let reduce = muelle_shell::system::reduce_motion();
+
+        let mut preview = self.filtered.clone();
+        if let Some(slot) = target
+            && let Some(from) = preview.iter().position(|it| *it == dragged)
+        {
+            preview.remove(from);
+            let insert = slot.min(preview.len());
+            preview.insert(insert, dragged);
+        }
+
+        let ease = if !reduce {
+            self.compositor
+                .CreateCubicBezierEasingFunction(
+                    Vector2::new(0.22, 1.0),
+                    Vector2::new(0.36, 1.0),
+                )
+                .ok()
+        } else {
+            None
+        };
+
+        for (index, &item) in preview.iter().enumerate() {
+            if item == dragged {
+                continue;
+            }
+            let page = index / per_page;
+            let slot = index % per_page;
+            let column = slot % self.columns;
+            let row = slot / self.columns;
+            let dest = Vector3::new(
+                x0 + page as f32 * w + column as f32 * pitch_x,
+                y0 + row as f32 * pitch_y,
+                0.0,
+            );
+            let root = match item {
+                GridItem::App(idx) => &self.tiles[idx].root,
+                GridItem::Folder(idx) => &self.folder_tiles[idx].root,
+            };
+            let current = root.Offset().unwrap_or(dest);
+            if (current.X - dest.X).abs() < 0.5 && (current.Y - dest.Y).abs() < 0.5 {
+                continue;
+            }
+            if reduce {
+                let _ = root.StopAnimation(windows::core::h!("Offset"));
+                let _ = root.SetOffset(dest);
+            } else if let Ok(anim) = self.compositor.CreateVector3KeyFrameAnimation() {
+                // 180 ms in 100-nanosecond ticks.
+                let _ = anim.SetDuration(windows::Foundation::TimeSpan {
+                    Duration: 1_800_000,
+                });
+                let _ = anim.InsertKeyFrame(0.0, current);
+                if let Some(ref e) = ease {
+                    let _ = anim.InsertKeyFrameWithEasingFunction(1.0, dest, e);
+                } else {
+                    let _ = anim.InsertKeyFrame(1.0, dest);
+                }
+                let _ = root.StartAnimation(windows::core::h!("Offset"), &anim);
+            } else {
+                let _ = root.SetOffset(dest);
+            }
+        }
+        Ok(())
     }
 
     /// Parks the hover ring on the slot a drop would fill. Same ring as the
@@ -3923,7 +4039,7 @@ impl Pad {
         drag.root_offset.X += if forward { w } else { -w };
         self.drag = Some(drag);
         self.follow_pointer(&drag)?;
-        self.mark_drop(self.pointer.0, self.pointer.1)
+        self.mark_drop(drag.item, self.pointer.0, self.pointer.1)
     }
 
     /// Which side the pointer is in, if any. Widened once the band is entered:
@@ -4029,6 +4145,7 @@ impl Pad {
     /// came out of a folder: it lands on the slot nearest the pointer even
     /// when the pointer is past the grid, because it has nowhere else to go.
     fn commit_arrange(&mut self, dragged: GridItem, x: f32, y: f32, free: bool) -> Result<()> {
+        self.dodge_slot = None;
         let target = if free {
             self.main_slot_at(x, y)
         } else {
@@ -4235,6 +4352,75 @@ unsafe fn force_foreground(hwnd: HWND) {
             let _ = AttachThreadInput(this_thread, foreground_thread, false);
         }
     }
+}
+
+/// Finds the Start Menu `.lnk` shortcut for a Launchpad tile so the user can
+/// jump straight to the Start Menu Programs folder and remove bloated entries.
+fn find_start_menu_location(name: &str, app_id: &str) -> PathBuf {
+    let direct = PathBuf::from(app_id);
+    let lower_id = app_id.to_ascii_lowercase();
+    if lower_id.contains("start menu") && direct.exists() {
+        return direct;
+    }
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let p = PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs");
+        if p.is_dir() {
+            roots.push(p);
+        }
+    }
+    if let Some(progdata) = std::env::var_os("ProgramData") {
+        let p = PathBuf::from(progdata).join(r"Microsoft\Windows\Start Menu\Programs");
+        if p.is_dir() {
+            roots.push(p);
+        }
+    }
+
+    let want = name.trim().to_lowercase();
+    let mut stack: Vec<(PathBuf, usize)> = roots.iter().cloned().map(|r| (r, 0)).collect();
+    let mut fallback_match: Option<PathBuf> = None;
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > 4 {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push((path, depth + 1));
+                continue;
+            }
+            if !path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("url"))
+            {
+                continue;
+            }
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().trim().to_lowercase())
+                .unwrap_or_default();
+            if stem == want {
+                return path;
+            }
+            if fallback_match.is_none()
+                && !want.is_empty()
+                && (stem.contains(&want) || want.contains(&stem))
+            {
+                fallback_match = Some(path);
+            }
+        }
+    }
+    if let Some(found) = fallback_match {
+        return found;
+    }
+    roots
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs"))
 }
 
 fn folder_path() -> Option<PathBuf> {

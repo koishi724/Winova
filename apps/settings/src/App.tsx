@@ -40,6 +40,7 @@ import {
   openReleaseNotes,
   pickAudioFile,
   previewRingtone,
+  revealWindow,
   saveConfig,
   scanBleDevices,
   setAutostart,
@@ -340,6 +341,13 @@ export function App() {
       .then((loaded) => {
         if (!alive) return;
         setConfig(loaded);
+        // Reveal the hidden window only after React paints the first real frame
+        // so there is zero white flash or resize flicker.
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => {
+            void revealWindow().catch(() => {});
+          });
+        });
         if (!loaded.checkUpdates) {
           setUpdateState({ kind: "off" });
           return;
