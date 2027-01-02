@@ -334,29 +334,35 @@ export function App() {
 
   useEffect(() => {
     let alive = true;
-    Promise.all([loadConfig(), getAutostart(), getShellMode().catch(() => ({ mode: "replace" as const, explorerRunning: false }))])
-      .then(([loaded, starts, mode]) => {
+    // Unblock first paint immediately with fast config read; run process/registry
+    // queries and remote update check asynchronously after paint.
+    loadConfig()
+      .then((loaded) => {
         if (!alive) return;
         setConfig(loaded);
-        setAutostartState(starts);
-        setShellModeState(mode);
         if (!loaded.checkUpdates) {
           setUpdateState({ kind: "off" });
           return;
         }
-        checkUpdate()
-          .then((found) => {
-            if (!alive) return;
-            if (found) {
-              setUpdateState({ kind: "available", info: found });
-              setUpdateModalOpen(true);
-            } else {
-              setUpdateState({ kind: "current" });
-            }
-          })
-          .catch(() => alive && setUpdateState({ kind: "error" }));
+        window.setTimeout(() => {
+          if (!alive) return;
+          checkUpdate()
+            .then((found) => {
+              if (!alive) return;
+              if (found) {
+                setUpdateState({ kind: "available", info: found });
+                setUpdateModalOpen(true);
+              } else {
+                setUpdateState({ kind: "current" });
+              }
+            })
+            .catch(() => alive && setUpdateState({ kind: "error" }));
+        }, 300);
       })
       .catch(() => alive && setFailed(true));
+
+    getAutostart().then((starts) => alive && setAutostartState(starts)).catch(() => {});
+    getShellMode().then((mode) => alive && setShellModeState(mode)).catch(() => {});
 
     getVersion().then((v) => alive && setVersion(v)).catch(() => {});
     getInitialSection()
@@ -652,9 +658,9 @@ export function App() {
         </nav>
       </aside>
 
-      {/* Right Content Area: single top-right close button, light-weight heading */}
+      {/* Right Content Area: locked window (no drag region), single top-right close button */}
       <main className="main">
-        <div className="drag-strip" data-tauri-drag-region>
+        <div className="drag-strip">
           <button type="button" className="close-btn" onClick={handleClose} aria-label="关闭设置">
             <CloseIcon />
           </button>

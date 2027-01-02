@@ -70,11 +70,11 @@ const ROWS: i32 = 4;
 /// Columns the cards were arranged in before the grid covered the screen. It
 /// is also the floor: a narrow display must still hold two cards side by side.
 const MIN_COLS: i32 = 2;
-/// Between cells, and between the column and the screen edge.
-const GAP: f32 = 16.0;
-const MARGIN: f32 = 24.0;
+/// Between cells, and between the outer columns and the screen edges.
+const GAP: f32 = 14.0;
+const MARGIN: f32 = 14.0;
 /// Inside the column: below the menu bar, above the dock.
-const DROP: f32 = 16.0;
+const DROP: f32 = 14.0;
 /// Logical height reserved below every widget card for its centered caption
 /// (5 px top air + crisp 11.5 pt title, macOS desktop widget style).
 const CAPTION_H: f32 = 22.0;
@@ -325,7 +325,9 @@ pub(crate) fn sync_clock_widgets() {
 /// by live desktop widgets (inflated by an 8 px safety margin so icons never
 /// touch widget edges).
 pub fn occupied_rects() -> Vec<(f32, f32, f32, f32)> {
-    const PAD: f32 = 8.0;
+    // Tight 2 px breathing room around the actual card + caption so desktop
+    // icons use adjacent empty space cleanly instead of leaving wide dead gaps.
+    const PAD: f32 = 2.0;
     let mut work = RECT::default();
     unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::SystemParametersInfoW(
@@ -343,6 +345,7 @@ pub fn occupied_rects() -> Vec<(f32, f32, f32, f32)> {
             return Vec::new();
         };
         let scale = host.scale.max(1.0);
+        let trim_bottom = (4.0 * scale).round() as i32;
         host.widgets
             .iter()
             .map(|widget| {
@@ -351,7 +354,7 @@ pub fn occupied_rects() -> Vec<(f32, f32, f32, f32)> {
                 let left = (x - work.left) as f32 / scale - PAD;
                 let top = (y - work.top) as f32 / scale - PAD;
                 let right = (x + w - work.left) as f32 / scale + PAD;
-                let bottom = (y + h - work.top) as f32 / scale + PAD;
+                let bottom = (y + (h - trim_bottom).max(0) - work.top) as f32 / scale + PAD;
                 (left, top, right, bottom)
             })
             .collect()
@@ -1739,26 +1742,30 @@ const DEFAULTS: &[(&str, i32, Pos)] = &[
 ];
 
 fn grid(screen: RECT, scale: f32) -> Grid {
-    let gap = (GAP * scale).round() as i32;
+    let min_gap = (GAP * scale).round() as i32;
     let caption = (CAPTION_H * scale).round() as i32;
     let row_gap = (ROW_GAP * scale).round() as i32;
     let margin = (MARGIN * scale).round() as i32;
     let drop = (DROP * scale).round() as i32;
     let top = screen.top + bar_height() + drop;
     let bottom = dock_top().unwrap_or(screen.bottom - (120.0 * scale) as i32) - drop;
-    let height = (bottom - top).max(gap * 6);
+    let height = (bottom - top).max(min_gap * 6);
+    // Vertical budget stays strictly 4 rows tall (macOS desktop widget rhythm).
     let side = ((height - ROWS * caption - (ROWS - 1) * row_gap) as f32 / ROWS as f32).floor();
     let side = side.max(120.0 * scale) as i32;
-    let pitch = side + gap;
     let row_pitch = side + caption + row_gap;
-    // The grid is the screen, not a column: a card can be put down anywhere
-    // between the two margins, as many across as fit.
-    let room = (screen.right - screen.left) - 2 * margin;
-    let cols = ((room + gap) / pitch).max(MIN_COLS);
-    // Whole cells rarely divide the screen exactly. What is left over is split
-    // between the two sides, so the sheet is centred instead of hugging the
-    // left edge with a wider gap on the right.
-    let leftover = (room - (cols * side + (cols - 1) * gap)).max(0);
+    // Span edge-to-edge with a slim outer margin (~14 px) by absorbing any
+    // horizontal remainder into the inter-column gap instead of pushing both
+    // outer columns far away from the screen edges.
+    let room = ((screen.right - screen.left) - 2 * margin).max(side * MIN_COLS + min_gap);
+    let cols = ((room + min_gap) / (side + min_gap)).max(MIN_COLS);
+    let pitch = if cols > 1 {
+        ((room - side) / (cols - 1)).max(side + min_gap)
+    } else {
+        side + min_gap
+    };
+    let span_w = side + (cols - 1) * pitch;
+    let leftover = (room - span_w).max(0);
     Grid {
         x: screen.left + margin + leftover / 2,
         y: top,

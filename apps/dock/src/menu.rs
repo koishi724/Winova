@@ -1293,7 +1293,7 @@ impl Popup {
                 Handled::Yes
             }
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
-                if msg.hwnd == root =>
+                if self.owns(msg.hwnd) =>
             {
                 if self.hit(self.message_point(msg)).is_none() {
                     return Handled::Close(None);
@@ -1301,7 +1301,7 @@ impl Popup {
                 self.armed = true;
                 Handled::Yes
             }
-            WM_LBUTTONUP | WM_RBUTTONUP if msg.hwnd == root => {
+            WM_LBUTTONUP | WM_RBUTTONUP if self.owns(msg.hwnd) => {
                 if !self.armed && self.opened.elapsed() < ARM_DELAY {
                     return Handled::Yes;
                 }
@@ -1586,6 +1586,11 @@ impl Popup {
 
     /// Builds the submenu hanging off `row` and places it beside `panel`.
     fn open_child(&mut self, gfx: &Gfx, panel: usize, row: usize) -> Result<()> {
+        // Already open for this exact parent row? Keep it intact so clicking
+        // or re-hovering a submenu row never tears down and flashes the panel.
+        if self.panels.len() > panel + 1 && self.panels[panel + 1].parent == Some((panel, row)) {
+            return Ok(());
+        }
         let items = match self.panels[panel].items[row].submenu_items() {
             Some(items) if !items.is_empty() => items.to_vec(),
             _ => return Ok(()),

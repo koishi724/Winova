@@ -83,3 +83,10 @@
 - **toml** `0.8.2`
   - 来源：https://github.com/toml-rs/toml ；许可：MIT OR Apache-2.0
   - 使用范围：`apps/mcp/src/install.rs` 读写 Codex `config.toml`（保留已有键并原子写回）。
+
+
+## Wedge（右侧文件坞全局拖拽感知参考）
+
+- 来源：https://github.com/Regncreative/Wedge
+- 许可：MIT（与本项目 AGPL-3.0-or-later 兼容）
+- 使用范围：参考其 `src-tauri/src/dragwatch.rs` 的 `SetWinEventHook` 监听 Windows 拖拽预览窗口类 `SysDragImage` 与活跃窗口兜底守卫设计，移植至 `crates/muelle-shell/src/shelf_ole.rs` 的 `start_global_drag_watch`，实现任意软件拿起文件即弹出右侧文件坞，无需低级键鼠钩子。

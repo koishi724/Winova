@@ -991,10 +991,43 @@ async fn update_in_background(app: AppHandle) {
     }
 }
 
+/// Applies Windows 11 native DWM rounded corners (`DWMWCP_ROUND`) so the
+/// frameless Settings window gets a single crisp OS-level corner clip with no
+/// CSS double-corner overlap and full DirectWrite subpixel font rendering.
+fn apply_native_rounded_corners(window: &tauri::WebviewWindow) {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "dwmapi")]
+        unsafe extern "system" {
+            fn DwmSetWindowAttribute(
+                hwnd: *mut core::ffi::c_void,
+                dw_attribute: u32,
+                pv_attribute: *const core::ffi::c_void,
+                cb_attribute: u32,
+            ) -> i32;
+        }
+        const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+        const DWMWCP_ROUND: u32 = 2;
+        if let Ok(hwnd) = window.hwnd() {
+            let pref = DWMWCP_ROUND;
+            // SAFETY: Valid live HWND from Tauri window and valid u32 pointer.
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd.0 as *mut core::ffi::c_void,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&raw const pref).cast(),
+                    core::mem::size_of::<u32>() as u32,
+                );
+            }
+        }
+    }
+}
+
 /// Sizes the settings window to a fixed comfortable proportion of the active
 /// monitor (`60% × 76%` of logical screen area) so it scales naturally across
 /// 1080p, 2K, and 4K displays instead of feeling cramped on large monitors.
 fn fit_adaptive_bounds(window: &tauri::WebviewWindow) {
+    apply_native_rounded_corners(window);
     let monitor = window
         .current_monitor()
         .ok()

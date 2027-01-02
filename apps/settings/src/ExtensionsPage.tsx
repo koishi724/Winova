@@ -72,86 +72,11 @@ interface CatalogEntry {
   license: string;
   tags: string[];
   glyph: string;
-  themeVariant?: "glass" | "matte";
   surfaces: string[];
 }
 
-const CATALOG: readonly CatalogEntry[] = [
-  {
-    id: "winova.theme.liquid-aurora",
-    name: "液态玻璃 · 极光折射",
-    version: "1.0.0",
-    category: "theme",
-    description: "高光双层描边 + 实时背景模糊，适合搭配彩图壁纸展示液态玻璃质感。",
-    author: "Winova 官方",
-    license: "AGPL-3.0",
-    tags: ["液态玻璃", "深色", "冷色调"],
-    glyph: "◐",
-    themeVariant: "glass",
-    surfaces: ["theme"],
-  },
-  {
-    id: "winova.theme.porcelain-minimal",
-    name: "素瓷实体 · 极简工业",
-    version: "1.0.0",
-    category: "theme",
-    description: "无模糊哑光卡片 + 超细字重排版，干净高对比的日间实体桌面体验。",
-    author: "Winova 官方",
-    license: "AGPL-3.0",
-    tags: ["浅色", "暖色调"],
-    glyph: "◯",
-    themeVariant: "matte",
-    surfaces: ["theme"],
-  },
-  {
-    id: "winova.ext.pomodoro",
-    name: "番茄专注钟",
-    version: "1.2.0",
-    category: "widget",
-    description: "独立进程桌面倒计时小组件，结束时联动顶栏灵动岛发出提醒。",
-    author: "Winova 社区",
-    license: "MIT",
-    tags: ["深色", "液态玻璃"],
-    glyph: "◎",
-    surfaces: ["widget", "island"],
-  },
-  {
-    id: "winova.ext.lyrics",
-    name: "桌面悬浮歌词",
-    version: "0.9.4",
-    category: "widget",
-    description: "轻量逐字滚动歌词小组件，自动识别网易云音乐与 Spotify。",
-    author: "Winova 社区",
-    license: "MIT",
-    tags: ["液态玻璃", "深色"],
-    glyph: "♫",
-    surfaces: ["widget"],
-  },
-  {
-    id: "winova.ext.converter",
-    name: "汇率与单位速算",
-    version: "1.1.0",
-    category: "utility",
-    description: "直接接入 Win+S 超级搜索框，支持多币种与常用工程单位即时换算。",
-    author: "Winova 社区",
-    license: "MIT",
-    tags: ["浅色", "深色"],
-    glyph: "⇌",
-    surfaces: ["command"],
-  },
-  {
-    id: "winova.ext.github-pr",
-    name: "GitHub PR 看板",
-    version: "0.8.2",
-    category: "ai",
-    description: "跟踪待审 Pull Request 与 CI 状态，变更时自动推送到灵动岛。",
-    author: "Winova 社区",
-    license: "MIT",
-    tags: ["深色", "冷色调"],
-    glyph: "✦",
-    surfaces: ["widget", "island"],
-  },
-];
+// Keep marketplace strictly truthful — no placeholder mock themes or fake cards.
+const CATALOG: readonly CatalogEntry[] = [];
 
 function normalizeCategory(raw: string, surfaces: string[]): Exclude<ExtCategory, "all"> {
   const low = raw.trim().toLowerCase();
@@ -603,10 +528,6 @@ export function ExtensionsPage(props: {
           <div className="ext-detail-shot">
             <img src={previewUrl} alt={title} />
           </div>
-        ) : selectedCatalog?.themeVariant ? (
-          <div className="ext-detail-shot">
-            <ThemeMiniShot variant={selectedCatalog.themeVariant} tall />
-          </div>
         ) : null}
 
         {selectedInstalled ? (
@@ -881,9 +802,7 @@ export function ExtensionsPage(props: {
                         <div className="ext-theme-shot">
                           <img src={local.previewDataUrl} alt={item.name} />
                         </div>
-                      ) : (
-                        <ThemeMiniShot variant={item.themeVariant ?? "glass"} />
-                      )}
+                      ) : null}
                       <div className="ext-theme-foot">
                         <div className="ext-meta">
                           <div className="ext-name">{item.name}</div>
@@ -931,7 +850,22 @@ export function ExtensionsPage(props: {
           ) : null}
 
           {marketThemes.length === 0 && marketFunctional.length === 0 ? (
-            <div className="s-note">没有匹配当前筛选条件的扩展。</div>
+            <div className="ext-empty-box">
+              <div className="ext-empty-title">扩展市场暂无已上架扩展</div>
+              <div className="ext-empty-sub">
+                社区扩展索引建设中。你可以直接点击下方导入本地扩展包（文件夹或 `.zip`），导入后支持独立进程隔离运行、开发热重载与标准预览图生成。
+              </div>
+              <div style={{ marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="s-btn is-primary"
+                  disabled={busy}
+                  onClick={() => void handleImport()}
+                >
+                  {busy ? "导入中…" : "+ 导入本地扩展 / ZIP"}
+                </button>
+              </div>
+            </div>
           ) : null}
         </>
       ) : (
@@ -1002,38 +936,5 @@ export function ExtensionsPage(props: {
         </>
       )}
     </>
-  );
-}
-
-function ThemeMiniShot({ variant, tall }: { variant: "glass" | "matte"; tall?: boolean }) {
-  const isGlass = variant === "glass";
-  return (
-    <div
-      className={isGlass ? "ext-theme-shot is-glass" : "ext-theme-shot is-matte"}
-      style={tall ? { aspectRatio: "16 / 8.2" } : undefined}
-    >
-      <div className="ext-shot-bar">
-        <span>Winova</span>
-        <span className="ext-shot-island" />
-        <span>14:42</span>
-      </div>
-      <div className="ext-shot-widgets">
-        <div className="ext-shot-card">
-          <span className="ext-shot-cap">时钟 · 北京</span>
-          <span className="ext-shot-val">14:42</span>
-        </div>
-        <div className="ext-shot-card">
-          <span className="ext-shot-cap">系统占用</span>
-          <span className="ext-shot-ring" />
-        </div>
-      </div>
-      <div className="ext-shot-dock">
-        <i />
-        <i />
-        <i />
-        <i />
-        <i />
-      </div>
-    </div>
   );
 }

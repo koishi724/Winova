@@ -189,17 +189,24 @@ pub fn assign_cells(names: &[String], saved: &HashMap<String, Cell>, rows: usize
     muelle_files_view::assign(names, saved, rows)
 }
 
-/// True when `cell`'s logical rectangle overlaps any blocked widget rectangle.
+/// True when `cell`'s actual visual icon/label core overlaps any blocked widget
+/// rectangle. Insets the padded grid cell so a 1–10 px touch in empty cell
+/// padding never wastes a perfectly usable slot beside a widget.
 #[must_use]
 pub fn cell_overlaps_any(cell: Cell, blocked: &[(f32, f32, f32, f32)]) -> bool {
     if blocked.is_empty() {
         return false;
     }
+    const INSET_X: f32 = 12.0;
+    const INSET_Y: f32 = 9.0;
     let (cl, ct, cw, ch) = cell_rect(cell);
-    let (cr, cb) = (cl + cw, ct + ch);
+    let il = cl + INSET_X;
+    let it = ct + INSET_Y;
+    let ir = (cl + cw - INSET_X).max(il + 1.0);
+    let ib = (ct + ch - INSET_Y).max(it + 1.0);
     blocked
         .iter()
-        .any(|&(bl, bt, br, bb)| cr > bl && cl < br && cb > bt && ct < bb)
+        .any(|&(bl, bt, br, bb)| ir > bl && il < br && ib > bt && it < bb)
 }
 
 /// Assigns desktop grid cells while skipping cells occluded by desktop widgets.

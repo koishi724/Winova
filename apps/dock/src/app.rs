@@ -1916,11 +1916,24 @@ impl App {
                 }
                 continue;
             }
-            let variant = if id == recycle_bin::PARSING_NAME {
-                crate::trash::variant(usize::from(self.bin_tier))
-            } else {
-                ""
-            };
+            if id == recycle_bin::PARSING_NAME {
+                if !self.assets.contains_key(id) {
+                    let icon = crate::trash::icon(usize::from(self.bin_tier)).and_then(|image| {
+                        let side = wanted.min(image.width);
+                        self.gfx
+                            .icon_brush(image, side)
+                            .inspect_err(|error| eprintln!("winova: icono de papelera: {error:#}"))
+                            .ok()
+                    });
+                    let label = self
+                        .gfx
+                        .label_brush(crate::trash::NAME, scale, light)
+                        .ok();
+                    self.assets.insert(id.clone(), Asset { icon, label });
+                }
+                continue;
+            }
+            let variant = "";
             let visual = if id == START_ID || window_of(id).is_some() {
                 None
             } else {
@@ -5443,6 +5456,9 @@ impl App {
         }
         self.bin_tier = tier;
         self.assets.remove(recycle_bin::PARSING_NAME);
+        // Invalidate the cached Dock stage so the Recycle Bin sprite immediately
+        // rebinds to the new fill-tier brush on the very next paint.
+        self.stage = None;
         self.refresh()
     }
 

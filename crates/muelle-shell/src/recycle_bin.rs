@@ -38,10 +38,14 @@ pub fn has_items() -> bool {
 }
 
 /// How many items the bins hold and how many bytes they occupy, across all
-/// drives. Calls into the shell and can scan every bin, so keep it off the UI
-/// thread (measured at 50–75 ms).
+/// drives. Reads `$Recycle.Bin\<SID>` directly on NTFS first so it remains
+/// accurate even when `explorer.exe` is not running, falling back to
+/// `SHQueryRecycleBinW` if the user SID cannot be queried.
 #[must_use]
 pub fn usage() -> (u64, u64) {
+    if let Some(direct) = direct_usage() {
+        return direct;
+    }
     let mut info = SHQUERYRBINFO {
         cbSize: size_of::<SHQUERYRBINFO>() as u32,
         ..Default::default()
@@ -55,6 +59,34 @@ pub fn usage() -> (u64, u64) {
     } else {
         (0, 0)
     }
+}
+
+fn direct_usage() -> Option<(u64, u64)> {
+    let sid = user_sid()?;
+    let mut count = 0u64;
+    let mut bytes = 0u64;
+    for letter in b'C'..=b'Z' {
+        let root = format!("{}:\\$Recycle.Bin\\{sid}", letter as char);
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
+            let Some(tail) = name.strip_prefix("$I") else {
+                continue;
+            };
+            let payload = entry.path().with_file_name(format!("$R{tail}"));
+            if !payload.exists() {
+                continue;
+            }
+            count += 1;
+            if let Some((_, size, _)) = read_record(&entry.path()) {
+                bytes = bytes.saturating_add(size);
+            }
+        }
+    }
+    Some((count, bytes))
 }
 
 /// How many items the bins hold.
@@ -291,47 +323,191 @@ fn user_sid() -> Option<String> {
 // ---------------------------------------------------------------------------
 // Watching
 
-pub struct BinWatch(u32);
+pub struct BinWatch {
+    shell_id: u32,
+    stop_event: isize,
+}
 
 impl BinWatch {
     /// Sends `message` to `hwnd` whenever the recycle bin contents change.
-    /// Notifications arrive in bursts, so receivers should coalesce them.
+    /// Combines `SHChangeNotifyRegister` with native event-driven
+    /// `FindFirstChangeNotificationW` watchers on every `$Recycle.Bin\<SID>`
+    /// volume so updates fire reliably even when `explorer.exe` is not running.
     #[must_use]
     pub fn register(hwnd: HWND, message: u32) -> Option<Self> {
-        // SAFETY: The identifier list is valid for this registration call, which copies it.
-        unsafe {
-            let pidl: *mut ITEMIDLIST =
-                SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT.0 as u32, None)
-                    .ok()?;
-            let entry = SHChangeNotifyEntry {
-                pidl,
-                fRecursive: true.into(),
-            };
-            let events = SHCNE_CREATE
-                | SHCNE_DELETE
-                | SHCNE_RENAMEITEM
-                | SHCNE_UPDATEDIR
-                | SHCNE_UPDATEITEM
-                | SHCNE_UPDATEIMAGE;
-            let id = SHChangeNotifyRegister(
-                hwnd,
-                SHCNRF_ShellLevel | SHCNRF_InterruptLevel,
-                events.0 as i32,
-                message,
-                1,
-                &entry,
-            );
-            windows::Win32::System::Com::CoTaskMemFree(Some(pidl.cast()));
-            (id != 0).then_some(Self(id))
+        let shell_id = unsafe {
+            SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT.0 as u32, None)
+                .ok()
+                .map(|pidl: *mut ITEMIDLIST| {
+                    let entry = SHChangeNotifyEntry {
+                        pidl,
+                        fRecursive: true.into(),
+                    };
+                    let events = SHCNE_CREATE
+                        | SHCNE_DELETE
+                        | SHCNE_RENAMEITEM
+                        | SHCNE_UPDATEDIR
+                        | SHCNE_UPDATEITEM
+                        | SHCNE_UPDATEIMAGE;
+                    let id = SHChangeNotifyRegister(
+                        hwnd,
+                        SHCNRF_ShellLevel | SHCNRF_InterruptLevel,
+                        events.0 as i32,
+                        message,
+                        1,
+                        &entry,
+                    );
+                    windows::Win32::System::Com::CoTaskMemFree(Some(pidl.cast()));
+                    id
+                })
+                .unwrap_or(0)
+        };
+
+        let stop_event = spawn_fs_bin_watcher(hwnd.0 as isize, message);
+        if shell_id == 0 && stop_event == 0 {
+            return None;
         }
+        Some(Self {
+            shell_id,
+            stop_event,
+        })
     }
 }
 
 impl Drop for BinWatch {
     fn drop(&mut self) {
-        // SAFETY: `self.0` is a valid registration returned by SHChangeNotifyRegister.
-        unsafe {
-            let _ = SHChangeNotifyDeregister(self.0);
+        if self.shell_id != 0 {
+            // SAFETY: `shell_id` is a valid registration returned by SHChangeNotifyRegister.
+            unsafe {
+                let _ = SHChangeNotifyDeregister(self.shell_id);
+            }
+        }
+        if self.stop_event != 0 {
+            use windows::Win32::Foundation::{CloseHandle, HANDLE};
+            use windows::Win32::System::Threading::SetEvent;
+            let h = HANDLE(self.stop_event as *mut core::ffi::c_void);
+            unsafe {
+                let _ = SetEvent(h);
+                let _ = CloseHandle(h);
+            }
         }
     }
+}
+
+fn spawn_fs_bin_watcher(target_hwnd: isize, message: u32) -> isize {
+    use windows::Win32::Foundation::{
+        CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, HANDLE, INVALID_HANDLE_VALUE,
+        WAIT_OBJECT_0,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FindCloseChangeNotification,
+        FindFirstChangeNotificationW, FindNextChangeNotification,
+    };
+    use windows::Win32::System::Threading::{
+        CreateEventW, GetCurrentProcess, INFINITE, WaitForMultipleObjects,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+    use windows::core::PCWSTR;
+
+    let Some(sid) = user_sid() else {
+        return 0;
+    };
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for letter in b'C'..=b'Z' {
+        let p = PathBuf::from(format!("{}:\\$Recycle.Bin\\{sid}", letter as char));
+        if p.is_dir() {
+            dirs.push(p);
+        }
+    }
+    if dirs.is_empty() {
+        return 0;
+    }
+
+    let Ok(stop_owner) = (unsafe { CreateEventW(None, true, false, None) }) else {
+        return 0;
+    };
+    let mut stop_worker = HANDLE::default();
+    let dup_ok = unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            stop_owner,
+            GetCurrentProcess(),
+            &mut stop_worker,
+            0,
+            false,
+            DUPLICATE_SAME_ACCESS,
+        )
+    }
+    .is_ok();
+    if !dup_ok {
+        unsafe {
+            let _ = CloseHandle(stop_owner);
+        }
+        return 0;
+    }
+
+    let stop_worker_raw = stop_worker.0 as isize;
+    let spawned = std::thread::Builder::new()
+        .name("winova-bin-watch".into())
+        .spawn(move || {
+            let stop_h = HANDLE(stop_worker_raw as *mut core::ffi::c_void);
+            let mut handles: Vec<HANDLE> = vec![stop_h];
+            for dir in dirs {
+                let wide: Vec<u16> = dir
+                    .as_os_str()
+                    .to_string_lossy()
+                    .encode_utf16()
+                    .chain(Some(0))
+                    .collect();
+                if let Ok(h) = unsafe {
+                    FindFirstChangeNotificationW(
+                        PCWSTR(wide.as_ptr()),
+                        false,
+                        FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME,
+                    )
+                } && h != INVALID_HANDLE_VALUE
+                    && !h.is_invalid()
+                {
+                    handles.push(h);
+                    if handles.len() >= 64 {
+                        break;
+                    }
+                }
+            }
+            if handles.len() > 1 {
+                loop {
+                    let wait = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+                    let idx = wait.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+                    if idx == 0 || idx >= handles.len() {
+                        break;
+                    }
+                    unsafe {
+                        let _ = PostMessageW(
+                            Some(HWND(target_hwnd as *mut core::ffi::c_void)),
+                            message,
+                            windows::Win32::Foundation::WPARAM(0),
+                            windows::Win32::Foundation::LPARAM(0),
+                        );
+                        let _ = FindNextChangeNotification(handles[idx]);
+                    }
+                }
+            }
+            for h in handles.into_iter().skip(1) {
+                unsafe {
+                    let _ = FindCloseChangeNotification(h);
+                }
+            }
+            unsafe {
+                let _ = CloseHandle(stop_h);
+            }
+        });
+
+    if spawned.is_err() {
+        unsafe {
+            let _ = CloseHandle(stop_worker);
+            let _ = CloseHandle(stop_owner);
+        }
+        return 0;
+    }
+    stop_owner.0 as isize
 }

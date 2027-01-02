@@ -18,17 +18,12 @@
         "height": 720,
         "minWidth": 780,
         "minHeight": 540,
-        "resizable": true,
-        "maximizable": true,
+        "resizable": false,
+        "maximizable": false,
         "decorations": false,
-        "transparent": true,
+        "transparent": false,
         "shadow": true,
-        "center": true,
-        "windowEffects": {
-          "effects": [
-            "acrylic"
-          ]
-        }
+        "center": true
       }
     ],
     "security": {

@@ -303,6 +303,111 @@ pub fn start_drag_text(text: &str) -> Result<bool> {
     run_drag(DataObj { cf: CF_UNICODETEXT_NUM, bytes: text_bytes(text) }.into())
 }
 
+/// Watches for Windows' system drag preview window (`SysDragImage`) using an
+/// out-of-context `SetWinEventHook` (ported from MIT-licensed `Regncreative/Wedge`,
+/// zero mouse/keyboard hooks, zero polling when idle). Calls `on_change(true)`
+/// the moment a file/object drag starts anywhere in Windows and `on_change(false)`
+/// when it ends.
+pub fn start_global_drag_watch<F>(on_change: F)
+where
+    F: Fn(bool) + Send + Sync + 'static,
+{
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::time::Duration;
+    use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW,
+        GetClassNameW, GetMessageW, IsWindow, IsWindowVisible, MSG, OBJID_WINDOW,
+        TranslateMessage, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    };
+
+    static CALLBACK: OnceLock<Box<dyn Fn(bool) + Send + Sync>> = OnceLock::new();
+    static ACTIVE_DRAG_HWND: AtomicIsize = AtomicIsize::new(0);
+
+    if CALLBACK.set(Box::new(on_change)).is_err() {
+        return;
+    }
+
+    fn fire(active: bool) {
+        if let Some(cb) = CALLBACK.get() {
+            cb(active);
+        }
+    }
+
+    unsafe extern "system" fn on_win_event(
+        _hook: HWINEVENTHOOK,
+        event: u32,
+        hwnd: HWND,
+        id_object: i32,
+        _id_child: i32,
+        _thread: u32,
+        _time: u32,
+    ) {
+        if id_object != OBJID_WINDOW.0 || hwnd.0.is_null() {
+            return;
+        }
+        let raw = hwnd.0 as isize;
+        if event == EVENT_OBJECT_SHOW {
+            let mut buf = [0u16; 64];
+            let n = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
+            let cls = String::from_utf16_lossy(&buf[..n]);
+            if cls == "SysDragImage" && ACTIVE_DRAG_HWND.swap(raw, Ordering::SeqCst) != raw {
+                fire(true);
+            }
+        } else if (event == EVENT_OBJECT_HIDE || event == EVENT_OBJECT_DESTROY)
+            && ACTIVE_DRAG_HWND
+                .compare_exchange(raw, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        {
+            fire(false);
+        }
+    }
+
+    let _ = std::thread::Builder::new()
+        .name("winova-drag-watch".into())
+        .spawn(|| unsafe {
+            let hook = SetWinEventHook(
+                EVENT_OBJECT_DESTROY,
+                EVENT_OBJECT_HIDE,
+                None,
+                Some(on_win_event),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            );
+            if hook.is_invalid() {
+                return;
+            }
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        });
+
+    // Safety net: if a `SysDragImage` vanishes without emitting hide/destroy,
+    // end the drag cleanly within 350 ms.
+    let _ = std::thread::Builder::new()
+        .name("winova-drag-guard".into())
+        .spawn(|| loop {
+            std::thread::sleep(Duration::from_millis(350));
+            let raw = ACTIVE_DRAG_HWND.load(Ordering::SeqCst);
+            if raw == 0 {
+                continue;
+            }
+            let hwnd = HWND(raw as *mut _);
+            let gone = unsafe { !IsWindow(Some(hwnd)).as_bool() || !IsWindowVisible(hwnd).as_bool() };
+            if gone
+                && ACTIVE_DRAG_HWND
+                    .compare_exchange(raw, 0, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            {
+                fire(false);
+            }
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

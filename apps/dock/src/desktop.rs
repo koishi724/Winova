@@ -3103,6 +3103,7 @@ impl Desktop {
             under,
         );
         self.dragging_out = true;
+        crate::file_shelf::notify_local_drag(true);
         // SAFETY: Monotonic milliseconds; no handles.
         let started = unsafe { GetTickCount64() };
         let mut chosen = DROPEFFECT_NONE;
@@ -3111,6 +3112,7 @@ impl Desktop {
         // COPY and MOVE, like Explorer: a folder on the same volume expects to
         // move, and a target that only offers MOVE would otherwise refuse.
         let drop = unsafe { DoDragDrop(&data, &source, DROPEFFECT_COPY | DROPEFFECT_MOVE, &mut chosen) };
+        crate::file_shelf::notify_local_drag(false);
         // The drag loop may have left the capture behind on failure; release
         // it so the desktop does not stop receiving the mouse.
         // SAFETY: Ends a capture this thread may own.

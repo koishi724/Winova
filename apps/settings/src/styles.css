@@ -1,7 +1,8 @@
 :root {
   color-scheme: light dark;
-  --win-bg: rgba(247, 247, 248, 0.96);
-  --side-bg: rgba(238, 239, 242, 0.94);
+  --win-bg: #f7f7f8;
+  --bg: #f7f7f8;
+  --side-bg: #eeeff2;
   --card-bg: #ffffff;
   --card-hover: #f9fafb;
   --drawer-bg: #fafafa;
@@ -12,7 +13,7 @@
   --line-soft: rgba(22, 24, 29, 0.06);
   --nav-active: rgba(22, 24, 29, 0.075);
   --nav-hover: rgba(22, 24, 29, 0.045);
-  --search-bg: rgba(255, 255, 255, 0.84);
+  --search-bg: #ffffff;
   --seg-bg: rgba(22, 24, 29, 0.06);
   --seg-active: #ffffff;
   --toggle-off: #cfd3da;
@@ -24,14 +25,16 @@
   --input-bg: #ffffff;
   --danger: #c62828;
   --glass-edge: rgba(22, 24, 29, 0.11);
-  font-family: "Segoe UI Variable Text", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
-  font-size: 13px;
+  font-family: "PingFang SC", "MiSans", "Noto Sans SC", "Source Han Sans CN", "SF Pro Text", "Segoe UI Variable Text", "Microsoft YaHei UI", sans-serif;
+  font-size: 13.5px;
+  text-rendering: optimizeLegibility;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --win-bg: rgba(27, 29, 33, 0.96);
-    --side-bg: rgba(21, 23, 26, 0.96);
+    --win-bg: #1b1d21;
+    --bg: #1b1d21;
+    --side-bg: #15171a;
     --card-bg: rgba(255, 255, 255, 0.032);
     --card-hover: rgba(255, 255, 255, 0.055);
     --drawer-bg: rgba(255, 255, 255, 0.02);
@@ -66,11 +69,11 @@ body,
 #root {
   height: 100%;
   margin: 0;
-  background: transparent;
+  background: var(--win-bg);
   color: var(--ink);
   user-select: none;
   overflow: hidden;
-  -webkit-font-smoothing: antialiased;
+  -webkit-font-smoothing: subpixel-antialiased;
 }
 
 button,
@@ -103,14 +106,11 @@ select:focus-visible {
 
 .shell {
   display: grid;
-  grid-template-columns: 224px 1fr;
+  grid-template-columns: clamp(200px, 21%, 256px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   height: 100%;
-  border-radius: 14px;
   overflow: hidden;
   background: var(--win-bg);
-  border: 1px solid var(--glass-edge);
-  backdrop-filter: blur(40px) saturate(1.15);
-  -webkit-backdrop-filter: blur(40px) saturate(1.15);
 }
 
 /* ==================== LEFT SIDEBAR ==================== */
@@ -122,6 +122,7 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  min-height: 0;
   overflow-y: auto;
 }
 
@@ -246,7 +247,9 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
   height: 100%;
+  overflow: hidden;
 }
 
 .drag-strip {
@@ -275,8 +278,10 @@ select:focus-visible {
 
 .pane-scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 4px 44px 44px;
+  overflow-x: hidden;
+  padding: 4px clamp(22px, 4vw, 48px) 44px;
 }
 
 .pane-scroll::-webkit-scrollbar {
@@ -289,7 +294,8 @@ select:focus-visible {
 }
 
 .pane-inner {
-  max-width: 680px;
+  width: 100%;
+  max-width: min(960px, 100%);
   margin: 0 auto;
   display: flex;
   flex-direction: column;

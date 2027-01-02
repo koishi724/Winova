@@ -2003,22 +2003,33 @@ impl Pad {
         Ok(())
     }
 
-    fn show_menu(&mut self, item: GridItem, x: f32, y: f32) -> Result<()> {
-        let (w, h) = self.size();
-        let pad = (4.0 * self.scale).round();
-        let row_h = (28.0 * self.scale).round();
-        let sep_h = (9.0 * self.scale).round();
-        let menu_w = (204.0 * self.scale).round();
-        let menu_h = pad * 2.0 + row_h * 5.0 + sep_h;
-        let edge = self.px(6.0);
-        let left = (x + edge).min(w - menu_w - edge).max(edge).round();
-        let top = (y + edge).min(h - menu_h - edge).max(edge).round();
-        self.menu_layer.SetOffset(Vector3::new(left, top, 0.0))?;
-        self.menu_layer.SetIsVisible(true)?;
-        let _ = self.menu_hover.SetIsVisible(false);
-        self.menu_hot = None;
-        self.menu_box = [left, top, menu_w, menu_h];
+    fn show_menu(&mut self, gfx: &Gfx, item: GridItem, x: f32, y: f32) -> Result<()> {
+        use crate::menu::{Kind, MenuItem, Place};
         self.menu = Some(item);
+        let is_real_file = match item {
+            GridItem::App(idx) => self
+                .tiles
+                .get(idx)
+                .is_some_and(|t| !t.app.id.starts_with("shell:")),
+            GridItem::Folder(_) => false,
+        };
+        let mut items = vec![
+            MenuItem::action(1, "打开"),
+            MenuItem::action(2, "以管理员身份运行"),
+        ];
+        if is_real_file {
+            items.push(MenuItem::action(3, "打开文件所在位置"));
+        }
+        items.push(MenuItem::action(4, "排列图标"));
+        items.push(MenuItem::Separator);
+        items.push(MenuItem::action(5, "从 Launchpad 隐藏"));
+
+        let anchor = POINT {
+            x: self.screen.left + x.round() as i32,
+            y: self.screen.top + y.round() as i32,
+        };
+        // Reuse the exact same frosted acrylic `crate::menu` panel used by Desktop and Dock.
+        crate::menu::open(gfx, self.hwnd, &items, anchor, Place::Below, true, Kind::Desktop)?;
         Ok(())
     }
 
@@ -2062,6 +2073,9 @@ impl Pad {
     }
 
     fn hide_menu(&mut self) {
+        if crate::menu::is_open() {
+            crate::menu::dismiss();
+        }
         let _ = self.menu_layer.SetIsVisible(false);
         let _ = self.menu_hover.SetIsVisible(false);
         self.menu_hot = None;
@@ -2930,6 +2944,9 @@ impl Pad {
                         self.close();
                         return Ok(());
                     }
+                    if crate::menu::route(&msg) {
+                        continue;
+                    }
                     drained += 1;
                     self.drain_ime_events(gfx);
                     match self.handle(gfx, &msg) {
@@ -2993,6 +3010,9 @@ impl Pad {
                     }
                     self.close();
                     return Ok(());
+                }
+                if crate::menu::route(&msg) {
+                    continue;
                 }
                 self.drain_ime_events(gfx);
                 match self.handle(gfx, &msg) {
@@ -3064,8 +3084,66 @@ impl Pad {
                 }
                 Handled::Yes
             }
-            WM_ACTIVATE if (msg.wParam.0 & 0xFFFF) as u32 == WA_INACTIVE => self.close_if_armed(),
-            WM_KILLFOCUS => self.close_if_armed(),
+            WM_ACTIVATE if (msg.wParam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
+                if crate::menu::is_open() || self.menu.is_some() {
+                    Handled::Yes
+                } else {
+                    self.close_if_armed()
+                }
+            }
+            WM_KILLFOCUS => {
+                if crate::menu::is_open() || self.menu.is_some() {
+                    Handled::Yes
+                } else {
+                    self.close_if_armed()
+                }
+            }
+            crate::menu::MENU_CHOICE => {
+                let cmd = msg.wParam.0 as u32;
+                let item = self.menu.take();
+                // Restore keyboard focus to Launchpad if we are staying open.
+                if cmd == 0 || cmd == 4 || cmd == 5 {
+                    unsafe {
+                        force_foreground(self.hwnd);
+                    }
+                }
+                match (cmd, item) {
+                    (1, Some(it)) => {
+                        let _ = self.activate(gfx, it);
+                    }
+                    (2, Some(GridItem::App(index))) => {
+                        if let Some(tile) = self.tiles.get(index) {
+                            let id = tile.app.id.clone();
+                            let _ = crate::shell_work::dispatch(
+                                crate::shell_work::Action::OpenAsAdmin { id },
+                            );
+                            return Handled::Close;
+                        }
+                    }
+                    (3, Some(GridItem::App(index))) => {
+                        if let Some(tile) = self.tiles.get(index) {
+                            let path = tile.app.id.clone();
+                            if !path.starts_with("shell:") {
+                                let _ = crate::shell_work::dispatch(
+                                    crate::shell_work::Action::Reveal { path },
+                                );
+                                return Handled::Close;
+                            }
+                        }
+                    }
+                    (4, _) => {
+                        if self.open_folder.is_some() {
+                            let _ = self.close_folder(gfx);
+                        }
+                        let _ = self.enter_arrange(gfx);
+                    }
+                    (5, Some(GridItem::App(index))) => {
+                        let _ = self.hide_app(gfx, index);
+                    }
+                    _ => {}
+                }
+                Handled::Yes
+            }
             WM_MOUSEMOVE => {
                 self.pointer = (x, y);
                 if let Some(mut drag) = self.drag.take() {
@@ -3102,8 +3180,7 @@ impl Pad {
                     self.drag = Some(drag);
                     return Handled::Yes;
                 }
-                if self.menu.is_some() {
-                    self.update_menu_hover(x, y);
+                if crate::menu::is_open() {
                     return Handled::Yes;
                 }
                 self.hovered = self.item_at(x, y);
@@ -3112,48 +3189,9 @@ impl Pad {
             }
             WM_LBUTTONDOWN => {
                 self.pointer = (x, y);
-                if self.menu.is_some() {
-                    let row = self.menu_row_at(x, y);
-                    let item = self.menu;
+                if crate::menu::is_open() || self.menu.is_some() {
                     self.hide_menu();
-                    // The release that follows belongs to this press: letting
-                    // it through would read as a click on empty space.
                     self.press_spent = true;
-                    match (row, item) {
-                        (Some(0), Some(it)) => {
-                            let _ = self.activate(gfx, it);
-                        }
-                        (Some(1), Some(GridItem::App(index))) => {
-                            if let Some(tile) = self.tiles.get(index) {
-                                let id = tile.app.id.clone();
-                                let _ = crate::shell_work::dispatch(
-                                    crate::shell_work::Action::OpenAsAdmin { id },
-                                );
-                                return Handled::Close;
-                            }
-                        }
-                        (Some(2), Some(GridItem::App(index))) => {
-                            if let Some(tile) = self.tiles.get(index) {
-                                let path = tile.app.id.clone();
-                                if !path.starts_with("shell:") {
-                                    let _ = crate::shell_work::dispatch(
-                                        crate::shell_work::Action::Reveal { path },
-                                    );
-                                    return Handled::Close;
-                                }
-                            }
-                        }
-                        (Some(3), _) => {
-                            if self.open_folder.is_some() {
-                                let _ = self.close_folder(gfx);
-                            }
-                            let _ = self.enter_arrange(gfx);
-                        }
-                        (Some(4), Some(GridItem::App(index))) => {
-                            let _ = self.hide_app(gfx, index);
-                        }
-                        _ => {}
-                    }
                     return Handled::Yes;
                 }
                 if self.hidden_count > 0 && inside_box(self.hidden_box, x, y) {
@@ -3261,7 +3299,7 @@ impl Pad {
                 if self.rename.is_none() && !self.arranging {
                     match self.item_at(x, y) {
                         Some(item @ GridItem::App(_)) => {
-                            if let Err(error) = self.show_menu(item, x, y) {
+                            if let Err(error) = self.show_menu(gfx, item, x, y) {
                                 eprintln!("winova: Launchpad: menu: {error}");
                             }
                         }
